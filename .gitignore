@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+dist/
+# Исходные и синтетические данные хранятся локально.
+/data/
+/synthetic-data/
+/saved-artifacts/
+artifacts/
+.iduedu_cache/
+.env
+.env.*
+!.env.example
+*.log
