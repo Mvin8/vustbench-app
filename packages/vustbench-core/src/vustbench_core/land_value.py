@@ -7,9 +7,9 @@ from blocksnet.analysis.indicators import calculate_density_indicators
 from blocksnet.analysis.morphotypes import get_strelka_morphotypes
 from blocksnet.blocks.assignment import assign_land_use
 from blocksnet.enums import LandUse
-from blocksnet.preprocessing.imputing import impute_buildings
 from shapely import union_all
 
+from .building_inputs import ESTIMATE_COUNTS, prepare_buildings
 from .scenario import QUANTITIES, block_quantities, membership
 
 
@@ -61,27 +61,9 @@ def _land_use(metric, functional_zones, rules):
 
 
 def _building_inputs(buildings, blocks, project_ids):
-    source = buildings.copy()
-    if "block_id" not in source:
-        source["block_id"] = membership(source, blocks)
-    base = ~source.block_id.isin(project_ids)
-    for target, original in (("footprint_area", "building_area"), ("number_of_floors", "storeys_count"),
-                             ("population", "population_balanced")):
-        if original in source:
-            source.loc[base, target] = source.loc[base, original]
-    for field in [*QUANTITIES, "number_of_floors"]:
-        source[field] = pd.to_numeric(source.get(field), errors="coerce")
-    source["estimated_floors_count"] = base & source.number_of_floors.isna() & source.build_floor_area.isna()
-    source["estimated_living_area_count"] = False
-    if base.any():
-        source["estimated_living_area_count"] = base & source.is_living.eq(True) & source.living_area.isna()
-        subset = source.loc[base, [*QUANTITIES, "geometry", "is_living", "number_of_floors"]]
-        estimates = impute_buildings(subset.to_crs(METRIC_CRS).reset_index(drop=True))
-        # BlocksNet также заменяет известные нули. Берём только пропуски площадей, население не меняем.
-        for field in ("footprint_area", "build_floor_area", "living_area"):
-            source.loc[base, field] = source.loc[base, field].fillna(estimates[field].set_axis(subset.index))
-    source["non_living_area"] = source.non_living_area.fillna(source.build_floor_area - source.living_area)
-    return source
+    if "block_id" not in buildings:
+        buildings = buildings.assign(block_id=membership(buildings, blocks))
+    return prepare_buildings(buildings, METRIC_CRS, project_ids)
 
 
 def prepare_land_features(blocks, buildings, functional_zones, land_use_rules, area_accessibility, *,
@@ -94,7 +76,7 @@ def prepare_land_features(blocks, buildings, functional_zones, land_use_rules, a
     quantities["non_living_area"] = quantities.non_living_area.fillna(
         quantities.build_floor_area - quantities.living_area
     )
-    counts = source.groupby("block_id")[["estimated_floors_count", "estimated_living_area_count"]].sum()
+    counts = source.groupby("block_id")[ESTIMATE_COUNTS].sum()
     frame = metric.join(quantities).join(counts.reindex(metric.index, fill_value=0))
     frame["area_accessibility"] = pd.to_numeric(area_accessibility, errors="coerce")
     frame["reason"] = None

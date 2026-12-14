@@ -57,13 +57,14 @@ export default function App() {
       precision:row.precision ?? definition?.precision ?? 3, scale:1,
       status:typeof value==='number' ? 'ready' : 'missing', value:typeof value==='number' ? value : null,
       is_synthetic:scenarioResult.is_synthetic, map:layer ? scenarioMapStyle(layer,scenarioState) : null,
-      run_id:null, reason:row.reason,
+      is_estimated:typeof value==='number' && row.estimated?.[scenarioState], run_id:null, reason:row.reason,
     };
   }) ?? [];
   const mapIndicator: Indicator | undefined = drafting ? undefined : scenarioResult
     ? activeLayer && {
       id:activeLayer.id, name:activeLayer.name, number:'', groups:[], unit:activeLayer.unit,
       precision:activeLayer.precision ?? 3, scale:1, status:'ready', value:null,
+      is_estimated:displayedScenarioIndicators.find(row=>row.id===activeLayer.id)?.is_estimated,
       is_synthetic:scenarioResult.is_synthetic, map:scenarioMapStyle(activeLayer,scenarioState), run_id:null,
     }
     : selected;

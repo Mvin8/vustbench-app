@@ -45,6 +45,7 @@ export default function IndicatorPanel({items,selectedId,onSelect,mobile}: Props
         const label = provenanceLabel(item);
         const reason = item.value === null && item.reason;
         return <>{name}{label && <><br /><Tag color="gold">{label}</Tag></>}
+          {item.is_estimated && <Tag color="gold">Оценочное значение</Tag>}
           {reason && <span onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
             {' '}<Popover trigger={['hover', 'click']} placement="top"
               styles={{root:{maxWidth:'min(320px, 90vw)', overflowWrap:'anywhere'}}}

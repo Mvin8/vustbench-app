@@ -32,6 +32,7 @@ export interface Indicator {
   status: 'ready' | 'partial' | 'missing' | 'unavailable' | 'not_applicable' | 'missing_input' | 'missing_method' | 'failed';
   is_synthetic?: boolean;
   is_test_method?: boolean;
+  is_estimated?: boolean;
   source?: string;
   criterion_id?: string;
   dependencies?: {id: string; weight?: number}[];
@@ -95,6 +96,7 @@ interface ScenarioComparison {
 }
 
 export interface ScenarioIndicator extends ScenarioComparison {
+  estimated?: Partial<Record<ScenarioState, boolean>>;
   number?: string;
   groups?: Indicator['groups'];
   precision?: number;

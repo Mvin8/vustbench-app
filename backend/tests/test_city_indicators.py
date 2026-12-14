@@ -104,14 +104,14 @@ def test_density_maps_and_partial_statistics(settings):
 
     report = prepare_city_indicators(settings)
     by_field = {row["id"]: row for row in report["block_metrics"]}
-    assert len(by_field) == 8
+    assert len(by_field) == 9
     assert by_field["blocks:building_count"]["value"] == 3
     assert by_field["blocks:building_density"]["value"] == pytest.approx(3 / 0.22, rel=0.01)
     assert by_field["blocks:floor_area"]["status"] == "partial"
     assert by_field["blocks:floor_area"]["value"] is None
     with TestClient(create_app(settings)) as transport:
         catalog = transport.get("/api/indicators").json()
-        assert len(catalog["items"]) == 114 and len(catalog["derived"]) == 8
+        assert len(catalog["items"]) == 114 and len(catalog["derived"]) == 9
         density = next(row for row in catalog["items"] if row["number"] == "3.2")
         assert density["map"]["available"]
         for row in (density, by_field["blocks:building_count"], by_field["blocks:floor_area"]):
@@ -127,3 +127,30 @@ def test_density_maps_and_partial_statistics(settings):
     with (settings.artifacts_dir / "block_statistics.csv").open(encoding="utf-8-sig") as file:
         blocks = list(csv.DictReader(file, delimiter=";"))
     assert [float(b["population"]) for b in blocks] == [100, 0]
+
+
+def test_recovered_area_markers_match_csv_and_map(settings):
+    from fastapi.testclient import TestClient
+    from vustbench_app.api import create_app
+
+    path = settings.data_dir / "buildings.geojson"
+    buildings = gpd.read_file(path)
+    buildings["building_area"] = [15, 20, 10]
+    buildings["storeys_count"] = [2, None, 1]
+    buildings["is_living"] = [True, True, False]
+    buildings["living_area"] = [0, None, None]
+    buildings.to_file(path)
+    report = prepare_city_indicators(settings)
+    by_id = {row["id"]: row for row in report["block_metrics"]}
+    assert by_id["blocks:floor_area"]["value"] == 60
+    assert by_id["blocks:living_area"]["value"] == 18
+    assert by_id["blocks:non_living_area"]["value"] == 42
+    assert by_id["blocks:fsi"]["details"]["estimated_blocks"] == 1
+    assert by_id["blocks:fsi"]["is_estimated"]
+    assert not by_id["blocks:gsi"]["is_estimated"]
+    with TestClient(create_app(settings)) as client:
+        layer = client.get("/api/indicators/blocks:fsi/layers/blocks").json()
+        assert [f["properties"]["is_estimated"] for f in layer["features"]] == [True, False]
+    with (settings.artifacts_dir / "block_statistics.csv").open(encoding="utf-8-sig") as file:
+        blocks = list(csv.DictReader(file, delimiter=";"))
+    assert [int(b["estimated_floors_count"]) for b in blocks] == [1, 0]

@@ -208,7 +208,10 @@ export default function CityMap({ city, indicator, scenario }: Props) {
         <Space orientation="vertical" size="small">
           <Typography.Text strong>{metricTitle(indicator)}</Typography.Text>
           {scenarioState && <Typography.Text type="secondary">{scenarioStates.find(item => item.value === scenarioState)?.label}</Typography.Text>}
-          {provenance && <Tag color="gold">{provenance}</Tag>}
+          {(provenance || indicator.is_estimated) && <Space wrap>
+            {provenance && <Tag color="gold">{provenance}</Tag>}
+            {indicator.is_estimated && <Tag color="gold">Есть оценочные значения</Tag>}
+          </Space>}
           <Space wrap>{view.colors.map((color, index) => <Tag color={color} key={index}>
             <Typography.Text>{metric(view.range[0] + (view.range[1] - view.range[0]) * index / (view.colors.length - 1), indicator)}</Typography.Text>
           </Tag>)}{resultId && <Tag>Нет данных</Tag>}{loading && <Spin size="small" />}</Space>
@@ -228,7 +231,10 @@ export default function CityMap({ city, indicator, scenario }: Props) {
         ...(resultId && selection.kind === 'blocks' && properties.id !== undefined
           ? [{key: 'id', label: 'Квартал', children: String(properties.id)}] : []),
         ...(indicator && view && (selection.kind === view.layer || selection.kind === view.overview_layer)
-          ? [{key: 'value', label: metricTitle(indicator), children: metric(properties[view.field], indicator)}] : []),
+          ? [{key: 'value', label: metricTitle(indicator), children: <Space wrap>
+              {metric(properties[view.field], indicator)}
+              {properties.is_estimated === true && <Tag color="gold">Оценочное значение</Tag>}
+            </Space>}] : []),
         ...(view?.field !== 'population' && typeof properties.population === 'number'
           ? [{key: 'population', label: 'Население', children: number(properties.population)}] : []),
         ...(selection.kind === 'services' ? [

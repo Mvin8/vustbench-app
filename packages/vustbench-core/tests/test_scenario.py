@@ -122,3 +122,31 @@ def test_baseline_floor_area_uses_known_footprint_and_storeys(blocks):
     values = block_quantities(baseline, selected, 32636)
     assert values.at["a", "fsi"] == pytest.approx(.45)
     assert "build_floor_area" not in source
+
+
+def test_spb_project_recovery_preserves_observations_and_passport(blocks):
+    geom = Point(500003, 6600010)
+    data = collection(
+        building(geom, "default", number_of_floors=None, build_floor_area=None, living_area=None, population=0),
+        building(geom, "measured", number_of_floors=None, living_area=0),
+        building(geom, "split", number_of_floors=None, build_floor_area=None, non_living_area=80),
+    )
+    frame = import_buildings(data, blocks, 32636, {}, recover_areas=True)
+    assert frame.build_floor_area.tolist() == [100, 200, 250]
+    assert frame.living_area.tolist() == [90, 0, 170]
+    assert frame.number_of_floors.tolist() == [1, 2, 2.5]
+    assert frame.population.tolist() == [0, 8, 8]
+    assert frame.estimated_floors_count.tolist() == [True, False, False]
+    assert frame.estimated_living_area_count.tolist() == [True, False, False]
+    custom = import_buildings(data, blocks, 32636, {"living_area_ratio": .75}, recover_areas=True)
+    assert custom.living_area.tolist() == [75, 0, 170]
+
+
+def test_spb_import_reads_city_field_names(blocks):
+    item = feature(wgs(Point(500003, 6600010)), "city", building_area=100, storeys_count=4,
+                   is_living=True, living_area=0, population_balanced=0)
+    frame = import_buildings(collection(item), blocks, 32636, {}, recover_areas=True)
+    assert frame.at["city", "build_floor_area"] == 400
+    assert frame.at["city", "population"] == frame.at["city", "living_area"] == 0
+    assert frame.at["city", "field_sources"]["footprint_area"] == "properties.building_area"
+    assert not frame.at["city", "estimated_floor_area_count"]

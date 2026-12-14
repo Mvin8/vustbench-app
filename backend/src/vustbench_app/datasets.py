@@ -8,6 +8,7 @@ from typing import Any
 import geopandas as gpd
 import pandas as pd
 from shapely.geometry import box
+from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION, estimated_mask
 from vustbench_core.aggregation import building_blocks, combined_provision
 
 from .runs import RunStore
@@ -88,7 +89,7 @@ class DatasetStore:
         return self.frame_collection(frame, layer, bbox, zoom, value_field)
 
     def block_statistics_path(self):
-        return self.settings.artifacts_dir / "inputs" / self.city.metadata["data_version"] / "block-statistics-1.parquet"
+        return self.settings.artifacts_dir / "inputs" / self.city.metadata["data_version"] / f"{BLOCK_STATISTICS_VERSION}.parquet"
 
     def block_statistics_layer(self, field, bbox, zoom):
         path = self.block_statistics_path()
@@ -100,7 +101,8 @@ class DatasetStore:
                 while len(self._frames) > 8:
                     self._frames.popitem(last=False)
             frame = self._frames[key]
-        return self.frame_collection(frame, "blocks", bbox, zoom, field)
+        layer = frame.assign(is_estimated=estimated_mask(frame, field))
+        return self.frame_collection(layer, "blocks", bbox, zoom, field, extra_fields=["is_estimated"])
 
     def provision_layer(self, layer, sources, bbox, zoom, value_field):
         if layer == "buildings" and zoom < MIN_BUILDING_ZOOM:

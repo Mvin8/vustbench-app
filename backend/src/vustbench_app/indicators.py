@@ -8,6 +8,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.datasets import fingerprint
 
 from .datasets import DatasetStore
@@ -167,7 +168,7 @@ class IndicatorStore:
     def city_input_version(self, definition: dict) -> dict:
         version = {"method": "city-statistics-1", "city": self.datasets.city_metadata()["data_version"]}
         if definition["calculator"] == "city_extent":
-            version["method"] = "block-statistics-1"
+            version["method"] = BLOCK_STATISTICS_VERSION
         if definition["calculator"] == "walk_accessibility":
             service = definition["service"]
             path = self.settings.data_dir / "services" / f"{service}.geojson"
@@ -292,6 +293,7 @@ class IndicatorStore:
             "scale": float(definition.get("scale", 1)),
             "status": status, "reason": reason, "source": source,
             "is_synthetic": is_synthetic and value is not None,
+            "is_estimated": bool(value is not None and details and details.get("estimated_blocks")),
             "is_test_method": is_test_method and (value is not None or status == "partial"),
             "map": {**view, "available": status in {"ready", "partial"}} if view else None,
             "run_id": "+".join(item["id"] for _, item in sources) or None,

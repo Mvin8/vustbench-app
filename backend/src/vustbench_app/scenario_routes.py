@@ -20,6 +20,7 @@ from shapely import union_all
 from shapely.geometry import mapping
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
+from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.catalog import read_catalog
 from vustbench_core.datasets import fingerprint, load_city, read_geometry
 from vustbench_core.risk import spb_profile, SPB_VERSION
@@ -124,6 +125,7 @@ class Baseline:
         inputs.update({f"graph:{mode}": path for mode, path in self.graph_paths().items()})
         hashes = {name: _file_digest(_file_signature(path)) for name, path in sorted(inputs.items()) if path.is_file()}
         if self.identifier == "city":
+            hashes["building_recovery"] = BLOCK_STATISTICS_VERSION
             hashes.update({f"land:{k}": value for k, value in land.scenario_inputs(self.settings, self.blocks()).items()})
         return hashes
 
@@ -197,6 +199,10 @@ def _comparison(before, after):
     return {"baseline": before, "scenario": after, "delta": after - before if before is not None and after is not None else None}
 
 
+def _estimated(before, after):
+    return {"baseline": bool(before), "scenario": bool(after), "delta": bool(before or after)}
+
+
 def _optional_number(value):
     return float(value) if pd.notna(value) else None
 
@@ -245,6 +251,15 @@ def _statistics(result, blocks, definitions, profile):
             layer_id = add_layer(key, name, unit, (baseline.get(column, empty), scenario.get(column, empty)),
                                  views.get("range"), {**({"colors": views["colors"]} if "colors" in views else {}),
                                                       **({"precision": meta["precision"]} if "precision" in meta else {})})
+        flag = f"{key}_estimated"
+        if layer_id and (flag in baseline or flag in scenario):
+            default = pd.Series(False, index=blocks.index)
+            left_flags, right_flags = baseline.get(flag, default), scenario.get(flag, default)
+            for block_id in blocks.index:
+                row = block_layers[layer_id][str(block_id)]
+                row["estimated"] = _estimated(left_flags.at[block_id], right_flags.at[block_id])
+        if left.get("is_estimated") or right.get("is_estimated"):
+            meta["estimated"] = _estimated(left.get("is_estimated"), right.get("is_estimated"))
         indicators.append({"id": key, "name": name, "unit": unit, **meta, "layer_id": layer_id,
                            **_comparison(left.get("value"), right.get("value")),
                            "reason": right.get("reason") or left.get("reason"),
@@ -478,7 +493,12 @@ class ScenarioStore:
         geometry = result["land_blocks"] if "land_blocks" in result and metric in land.LAND_LAYERS else result["blocks"]
         frame = gpd.GeoDataFrame.from_features(geometry, crs=4326)
         frame["value"] = frame["id"].map(lambda key: rows[key][state])
-        response = DatasetStore(self.settings, RunStore(self.settings.artifacts_dir)).frame_collection(frame, "blocks", bbox, zoom, "value")
+        frame["is_estimated"] = frame.value.notna() & frame.id.map(
+            lambda key: rows[key].get("estimated", {}).get(state, False)
+        )
+        response = DatasetStore(self.settings, RunStore(self.settings.artifacts_dir)).frame_collection(
+            frame, "blocks", bbox, zoom, "value", extra_fields=["is_estimated"]
+        )
         response["metadata"]["is_synthetic"] = result["is_synthetic"]
         return response
 

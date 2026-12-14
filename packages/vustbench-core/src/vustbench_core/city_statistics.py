@@ -9,6 +9,7 @@ from blocksnet.analysis.indicators.density import calculate_density_indicators
 from shapely import union_all
 
 from .aggregation import building_blocks
+from .building_inputs import ESTIMATE_COUNTS, prepare_buildings
 from .datasets import CityDataset
 from .scenario_network import _nearest_times
 
@@ -43,7 +44,7 @@ def _densities(values: pd.DataFrame) -> pd.DataFrame:
     inputs = pd.DataFrame({
         "site_area": positive, "footprint_area": values.footprint_area,
         "build_floor_area": values.floor_area, "living_area": values.living_area,
-        "non_living_area": values.floor_area - values.living_area,
+        "non_living_area": values.non_living_area,
     })
     complete = inputs.ge(0).all(axis=1) & values.footprint_area.gt(0)
     partial = values.loc[~complete]
@@ -57,7 +58,7 @@ def _densities(values: pd.DataFrame) -> pd.DataFrame:
 
 
 def block_statistics(city: CityDataset, artifacts_dir: Path) -> tuple[gpd.GeoDataFrame, dict[str, float | None]]:
-    """Observed block totals and ratios. City denominators use the union of blocks."""
+    """Block totals and ratios. City denominators use the union of blocks."""
     frame = city.blocks[["id", "geometry"]].copy()
     for key, geom in frame.geometry[frame.geom_type.eq("GeometryCollection")].items():
         frame.at[key, "geometry"] = union_all(
@@ -65,21 +66,10 @@ def block_statistics(city: CityDataset, artifacts_dir: Path) -> tuple[gpd.GeoDat
         )
     areas, union_area = _block_areas(city)
     membership = building_blocks(city, artifacts_dir)
-    buildings = city.buildings
-    raw = buildings.reindex(columns=["building_area", "storeys_count", "living_area"])
-    raw = raw.apply(pd.to_numeric, errors="coerce").astype(float)
-    raw = raw.where(np.isfinite(raw))
-    footprint = raw.building_area.where(raw.building_area > 0)
-    living = raw.living_area
-    if "is_living" in buildings:
-        nonresidential = buildings.is_living.eq(False).fillna(False)
-        living = living.mask(living.isna() & nonresidential, 0)
-    measured = pd.DataFrame({
-        "population": buildings.population_balanced,
-        "footprint_area": footprint,
-        "floor_area": footprint * raw.storeys_count.where(raw.storeys_count >= 1),
-        "living_area": living.where(living >= 0),
-    })
+    buildings = prepare_buildings(city.buildings, city.blocks.estimate_utm_crs())
+    measured = buildings[["population", "footprint_area", "build_floor_area", "living_area", "non_living_area"]]
+    measured = measured.rename(columns={"build_floor_area": "floor_area"})
+    estimates = buildings.groupby(membership)[ESTIMATE_COUNTS].sum().reindex(frame.index, fill_value=0)
     groups = measured.groupby(membership, sort=False)
     counts = groups.size()
     # A missing observation invalidates its sum, while an empty block has zero.
@@ -88,7 +78,7 @@ def block_statistics(city: CityDataset, artifacts_dir: Path) -> tuple[gpd.GeoDat
     sums = sums.reindex(frame.index, fill_value=0)
     sums["site_area"] = areas
     fields, totals = density_statistics(sums, union_area)
-    return frame.join(fields), totals
+    return frame.join(fields).join(estimates), totals
 
 
 def density_statistics(sums, union_area):

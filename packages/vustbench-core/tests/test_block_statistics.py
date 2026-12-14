@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import GeometryCollection, Point, box
 
+from vustbench_core.building_inputs import estimated_mask
 from vustbench_core.city_statistics import block_statistics, city_extent
 from vustbench_core.datasets import CityDataset
 
@@ -55,13 +56,13 @@ def test_block_and_union_ratios(city, tmp_path):
     assert totals == pytest.approx({
         "area_km2": 0.038, "population": 160, "population_density": 160 / 0.038,
         "building_count": 3, "building_density": 3 / 3.8, "footprint_area": 800,
-        "floor_area": 1800, "living_area": 350, "gsi": 800 / 38_000, "fsi": 1800 / 38_000,
+        "floor_area": 1800, "living_area": 350, "non_living_area": 1450, "gsi": 800 / 38_000, "fsi": 1800 / 38_000,
         "mean_storeys": 1800 / 800,
     })
     assert city_extent(city, tmp_path).items() <= totals.items()
 
 
-def test_missing_observation_invalidates_only_dependent_metrics(city, tmp_path):
+def test_estimate_only_dependent_metrics(city, tmp_path):
     city.buildings.loc[1, "storeys_count"] = None
     city.buildings.loc[2, "living_area"] = None
     frame, totals = block_statistics(city, tmp_path)
@@ -70,12 +71,32 @@ def test_missing_observation_invalidates_only_dependent_metrics(city, tmp_path):
     assert first["living_area"] == 150
     assert second["fsi"] == pytest.approx(0.02)
     assert second["mean_storeys"] == 1
-    assert pd.isna(second["living_area"])
-    assert totals["living_area"] is None
+    assert second["living_area"] == 360
+    assert totals["living_area"] == 510
     assert totals["gsi"] == pytest.approx(800 / 38_000)
+    assert totals["fsi"] == pytest.approx(900 / 38_000)
+    assert totals["mean_storeys"] == 900 / 800
+    assert first["floor_area"] == 500
+    assert frame.estimated_floors_count.tolist() == [1, 0, 0]
     for field in ("floor_area", "fsi", "mean_storeys"):
-        assert pd.isna(first[field])
-        assert totals[field] is None
+        assert estimated_mask(frame, field).tolist() == [True, False, False]
+    assert estimated_mask(frame, "living_area").tolist() == [False, True, False]
+    assert estimated_mask(frame, "non_living_area").tolist() == [True, True, False]
+    assert not estimated_mask(frame, "gsi").any()
+
+
+def test_measured_areas_and_zeros_take_priority(city, tmp_path):
+    city.buildings.loc[0, ["build_floor_area", "storeys_count", "living_area"]] = [380, None, 0]
+    city.buildings.loc[2, ["building_area", "non_living_area", "living_area"]] = [None, 30, None]
+    city.buildings.at[2, "geometry"] = box(500140, 6600040, 500150, 6600050)
+    frame, totals = block_statistics(city, tmp_path)
+    assert totals["population"] == 160
+    assert frame.floor_area.tolist() == pytest.approx([1580, 100, 0])
+    assert frame.living_area.tolist() == pytest.approx([0, 70, 0])
+    assert frame.non_living_area.tolist() == pytest.approx([1580, 30, 0])
+    assert estimated_mask(frame, "fsi").tolist() == [False, True, False]
+    assert estimated_mask(frame, "gsi").tolist() == [False, True, False]
+    assert not frame.estimated_floors_count.any()
 
 
 def test_population_only_and_zero_area_site(city, tmp_path):

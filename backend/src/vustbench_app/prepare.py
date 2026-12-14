@@ -83,6 +83,7 @@ def _save_report(store: IndicatorStore) -> dict:
 def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = None) -> dict:
     """Refresh city-only statistics and report the current state of every catalog row."""
     from iduedu import read_urban_graph
+    from vustbench_core.building_inputs import ESTIMATE_COUNTS, estimated_mask
     from vustbench_core.city_statistics import block_statistics, walk_accessibility
     from vustbench_core.datasets import read_geometry
 
@@ -132,6 +133,7 @@ def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = N
             for key, field in pending.items():
                 known = frame.loc[frame.area_km2.gt(0), field].dropna()
                 entries[key].update(value=values[field], details={
+                    "estimated_blocks": int(estimated_mask(frame, field).loc[known.index].sum()),
                     "ready": len(known), "total": int(frame.area_km2.gt(0).sum()),
                     "upper": max(0.001, float(known.quantile(0.99))) if len(known) else None,
                 })
@@ -141,7 +143,7 @@ def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = N
                 frame.to_parquet(tmp)
             Path(tmp.name).replace(path)
             with NamedTemporaryFile(dir=settings.artifacts_dir, delete=False, mode="w", encoding="utf-8-sig", newline="") as tmp:
-                frame[["id", "population", *pending.values()]].to_csv(tmp, index=False, sep=";")
+                frame[["id", "population", *pending.values(), *ESTIMATE_COUNTS]].to_csv(tmp, index=False, sep=";")
             Path(tmp.name).replace(settings.artifacts_dir / "block_statistics.csv")
         except Exception:
             logging.exception("Block statistics failed")

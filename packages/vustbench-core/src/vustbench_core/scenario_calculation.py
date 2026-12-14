@@ -7,10 +7,11 @@ import geopandas as gpd
 import pandas as pd
 from shapely import union_all
 
+from .building_inputs import ESTIMATE_COUNTS, estimated_mask, prepare_buildings
 from .city_statistics import density_statistics
 from .risk import SPB_VERSION, RiskState, evaluate_risks, validate_passport
 from .scenario import (
-    as_frame, block_quantities, collection, combine_buildings, feature_parts, geometry,
+    QUANTITIES, as_frame, block_quantities, collection, combine_buildings, feature_parts, geometry,
     import_aggregates, import_buildings, import_services, number, replace_services,
 )
 from .scenario_network import replace_roads, travel_comparison
@@ -154,7 +155,10 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     metric_blocks = contour.to_crs(metric_crs).geometry
     contour_geometry = union_all(metric_blocks)
     detailed = "buildings" in inputs
-    project = import_buildings(inputs["buildings"], selected, metric_crs, passport.get("building_recovery", {})) if detailed else None
+    recover_areas = profile["version"] == SPB_VERSION
+    project = import_buildings(
+        inputs["buildings"], selected, metric_crs, passport.get("building_recovery", {}), recover_areas=recover_areas,
+    ) if detailed else None
     aggregates = import_aggregates(inputs["aggregates"], selected) if "aggregates" in inputs else None
     before, after = combine_buildings(city.buildings, blocks, selected, project)
     removed = before.index[before.block_id.isin(selected.index)]
@@ -180,7 +184,12 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     ]:
         is_project = buildings is after
         aggregates_only = is_project and not detailed
-        measures = block_quantities(buildings, contour, metric_crs, aggregate, compare=is_project and detailed)
+        observations = buildings
+        if recover_areas:
+            observations = prepare_buildings(
+                buildings.loc[buildings.block_id.isin(contour_index)], metric_crs, selected.index if is_project else (),
+            )
+        measures = block_quantities(observations, contour, metric_crs, aggregate, compare=is_project and detailed)
         service_totals, service_blocks, reasons = service_provision(
             buildings, layers, needed_norms, graphs.get("walk"), scope, contour_index,
             cached_totals=None if is_project else cached_totals, service_errors=service_errors,
@@ -200,25 +209,32 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
             value = _scalar(total)
             put(key, value, definition["unit"], definition["source"],
                 "Нет обязательных данных по одному или нескольким кварталам." if value is None else None)
-        if profile["version"] == SPB_VERSION:
-            areas = measures[["population", "footprint_area", "build_floor_area", "living_area", "site_area"]].rename(
+        if recover_areas:
+            measures["non_living_area"] = measures.non_living_area.fillna(measures.build_floor_area - measures.living_area)
+            areas = measures[[*QUANTITIES, "site_area"]].rename(
                 columns={"build_floor_area": "floor_area"}
             )
             areas["building_count"] = buildings.groupby("block_id").size().reindex(contour_index, fill_value=0)
             if aggregates_only:
                 areas.loc[selected.index, "building_count"] = float("nan")
             fields, totals = density_statistics(areas.astype(float), contour_geometry.area)
+            counts = observations.groupby("block_id")[ESTIMATE_COUNTS].sum().reindex(contour_index, fill_value=0)
+            fields = fields.join(counts)
             for spec in indicator_definitions:
                 if spec["calculator"] != "city_extent":
                     continue
                 field = spec["result_field"]
                 key = field if field in {"floor_area", "fsi"} else spec["id"]
                 measures[key] = fields[field]
+                estimated = estimated_mask(fields, field)
+                if estimated.any():
+                    measures[f"{key}_estimated"] = estimated
                 missing = "Недостаточно исходных данных по кварталам."
                 if aggregates_only and field in {"building_count", "building_density"}:
                     missing = "Агрегаты не содержат количества проектных зданий."
                 put(key, totals[field], spec["unit"], "Застройка в фиксированных кварталах",
-                    missing if totals[field] is None else None)
+                    missing if totals[field] is None else None,
+                    is_estimated=totals[field] is not None and bool(estimated.any()))
         if all_city:
             unassigned = buildings.loc[~buildings.block_id.isin(contour_index), "population"].sum(skipna=False)
             recorded = indicators["population"]["value"]

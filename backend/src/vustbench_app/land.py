@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import geopandas as gpd
 import pandas as pd
 
+from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.datasets import read_geometry
 from vustbench_core.intermodal import prepare_accessibility, public_transport_path, METHOD
 from vustbench_core.land_value import land_influence_ids, prepare_land_features, predict_land_values
@@ -76,7 +77,7 @@ def land_inputs(settings, blocks, *, download=False):
 
 def _version(inputs):
     versions = {key: version(key) for key in ("blocksnet", "iduedu", "catboost", "libpysal", "urbanomy")}
-    key = json.dumps([inputs, METHOD, versions], sort_keys=True)
+    key = json.dumps([inputs, METHOD, BLOCK_STATISTICS_VERSION, versions], sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()
 
 

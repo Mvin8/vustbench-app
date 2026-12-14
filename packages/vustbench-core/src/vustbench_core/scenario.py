@@ -11,6 +11,7 @@ from shapely.errors import GEOSException
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
+from .building_inputs import AREA_ALIASES, DEFAULT_FLOORS, LIVING_RATIO
 from .catalog import CAPACITY_POLICY, fallback_capacity, normalize_capacity
 from .demand import allocate_demand
 
@@ -83,7 +84,7 @@ def as_frame(rows, columns=()):
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).set_index("id", drop=False, verify_integrity=True)
 
 
-def import_buildings(layer, blocks, metric_crs, recovery):
+def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False):
     boundary = union_all(blocks.geometry)
     rows, seen = [], set()
     for pos, feature in enumerate(collection(layer, "Здания"), start=1):
@@ -99,15 +100,25 @@ def import_buildings(layer, blocks, metric_crs, recovery):
         living = props.get("is_living")
         if not isinstance(living, bool):
             raise ValueError(f"{label}, is_living: нужен логический признак.")
-        floors = number(props.get("number_of_floors"), f"{label}, number_of_floors", positive=True)
+        aliases = {}
+        if recover_areas:
+            props = props.copy()
+            for field, alias in {**AREA_ALIASES, "population": "population_balanced"}.items():
+                if props.get(field) is None and props.get(alias) is not None:
+                    props[field] = props[alias]
+                    aliases[field] = alias
+        floors = props.get("number_of_floors")
         sources = {}
+        if floors is not None or not recover_areas:
+            floors = number(floors, f"{label}, number_of_floors", positive=True)
+            sources["number_of_floors"] = "properties." + aliases.get("number_of_floors", "number_of_floors")
         values = {}
         for field in QUANTITIES:
             raw = props.get(field)
             values[field] = number(raw, f"{label}, {field}", positive=field in ("footprint_area", "build_floor_area"),
                                    integer=field == "population") if raw is not None else None
             if raw is not None:
-                sources[field] = "properties." + field
+                sources[field] = "properties." + aliases.get(field, field)
 
         def fill(field, value, source):
             values[field] = value
@@ -120,16 +131,35 @@ def import_buildings(layer, blocks, metric_crs, recovery):
         if foot is None:
             raise ValueError(f"{label}, footprint_area: для Point нужна площадь основания.")
         floor_area = values["build_floor_area"]
+        if recover_areas and floor_area is None and None not in (values["living_area"], values["non_living_area"]):
+            components = values["living_area"] + values["non_living_area"]
+            if components > 0:
+                floor_area = components
+                fill("build_floor_area", floor_area, "living_area + non_living_area")
+        estimated_floors = floors is None and floor_area is None
+        estimated_footprint = props.get("footprint_area") is None
+        estimated_floor_area = floor_area is None and (estimated_floors or estimated_footprint)
+        if floors is None:
+            floors = DEFAULT_FLOORS if estimated_floors else floor_area / foot
+            sources["number_of_floors"] = "BlocksNet" if estimated_floors else "build_floor_area / footprint_area"
         if floor_area is None:
             floor_area = foot * floors
             fill("build_floor_area", floor_area, "footprint_area × number_of_floors")
         if floor_area < foot:
             raise ValueError(f"{label}, build_floor_area: меньше площади основания.")
+        estimated_living = False
         if values["living_area"] is None:
             if not living:
                 fill("living_area", 0.0, "is_living=false")
+            elif recover_areas and values["non_living_area"] is not None:
+                fill("living_area", floor_area - values["non_living_area"], "build_floor_area − non_living_area")
+                estimated_living = estimated_floor_area
             elif recovery.get("living_area_ratio") is not None:
+                estimated_living = True
                 fill("living_area", floor_area * recovery["living_area_ratio"], "Паспорт: living_area_ratio")
+            elif recover_areas:
+                fill("living_area", floor_area * LIVING_RATIO, "BlocksNet")
+                estimated_living = True
         if values["non_living_area"] is None and values["living_area"] is not None:
             fill("non_living_area", floor_area - values["living_area"], "build_floor_area − living_area")
         for field in ("living_area", "non_living_area"):
@@ -149,7 +179,11 @@ def import_buildings(layer, blocks, metric_crs, recovery):
             if norm:
                 fill("population", ceil(values["living_area"] / norm), "Паспорт: living_area / living_m2_per_person с округлением вверх")
         rows.append({**props, **values, "id": identifier, "geometry": geom, "field_sources": sources,
-                     "is_living": living, "number_of_floors": floors})
+                     "is_living": living, "number_of_floors": floors,
+                     "estimated_footprint_count": estimated_footprint, "estimated_floors_count": estimated_floors,
+                     "estimated_floor_area_count": estimated_floor_area, "estimated_living_area_count": estimated_living,
+                     "estimated_non_living_area_count": props.get("non_living_area") is None and
+                                                        (estimated_floor_area or estimated_living)})
     if recovery.get("population_total") is not None:
         known = sum(row["population"] for row in rows if row["population"] is not None)
         remaining = recovery["population_total"] - known
@@ -220,6 +254,8 @@ def combine_buildings(baseline, blocks, selected, project):
     source["block_id"] = membership(source, blocks)
     if "footprint_area" not in source and "building_area" in source:
         source["footprint_area"] = source["building_area"]
+    if "build_floor_area" not in source and "floor_area" in source:
+        source["build_floor_area"] = source.floor_area
     if "build_floor_area" not in source and {"footprint_area", "storeys_count"} <= set(source.columns):
         footprint = pd.to_numeric(source["footprint_area"], errors="coerce")
         floors = pd.to_numeric(source["storeys_count"], errors="coerce")

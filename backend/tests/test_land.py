@@ -63,6 +63,9 @@ def test_spb_control_and_project():
     with TestClient(create_app(settings)) as client:
         catalog = client.get("/api/indicators").json()
         assert len(catalog["items"]) == 114
+        fsi = next(row for row in catalog["derived"] if row["id"] == "blocks:fsi")
+        assert fsi["details"]["ready"] == fsi["details"]["total"] == 9311
+        assert fsi["is_estimated"] and fsi["details"]["estimated_blocks"] == 5342
         version = catalog["derived"][0]["run_id"]
         frame = gpd.read_parquet(settings.artifacts_dir / "land" / version / "blocks.parquet")
         assert frame.index.is_unique and len(frame) == 9368
@@ -96,6 +99,12 @@ def test_spb_control_and_project():
             assert total["coverage"]["total"] == neighbors["coverage"]["total"] + 1
             assert total["delta"] == pytest.approx(project["delta"] + neighbors["delta"])
             if multiplier == 1:
+                intensity = next(row for row in result["indicators"] if row["id"] == "fsi")
+                assert intensity["delta"] == pytest.approx(0)
+                assert intensity["estimated"]["baseline"]
+                data = client.get(f"/api/scenarios/{result['id']}/layers/blocks?metric=fsi&state=baseline").json()
+                props = next(f["properties"] for f in data["features"] if f["properties"]["id"] == block)
+                assert props["is_estimated"] and props["value"] == pytest.approx(frame.at[block, "fsi"])
                 assert total["delta"] == group["value"] == 0
             else:
                 assert project["delta"] != 0 and neighbors["delta"] != 0
