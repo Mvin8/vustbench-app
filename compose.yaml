@@ -1,0 +1,53 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      VUSTBENCH_DATA_DIR: /app/data
+      VUSTBENCH_ARTIFACTS_DIR: /app/artifacts
+      VUSTBENCH_PREPARE_BASELINE: ${VUSTBENCH_PREPARE_BASELINE:-1}
+      VUSTBENCH_GRAPH_PATH: ${VUSTBENCH_GRAPH_PATH:-}
+      VUSTBENCH_OSM_ID: ${VUSTBENCH_OSM_ID:-}
+      VUSTBENCH_GRAPH_TIMEOUT_SECONDS: ${VUSTBENCH_GRAPH_TIMEOUT_SECONDS:-600}
+      VUSTBENCH_RUN_TIMEOUT_SECONDS: ${VUSTBENCH_RUN_TIMEOUT_SECONDS:-1800}
+      OVERPASS_CACHE_DIR: /app/artifacts/cache/iduedu
+      OVERPASS_URL: ${OVERPASS_URL:-https://overpass-api.de/api/interpreter}
+      OVERPASS_TIMEOUT: ${OVERPASS_TIMEOUT:-120}
+      OVERPASS_MAX_RETRIES: ${OVERPASS_MAX_RETRIES:-1}
+      IDUEDU_OSM_SOURCE: ${IDUEDU_OSM_SOURCE:-overpass}
+      IDUEDU_PBF_PATH: ${IDUEDU_PBF_PATH:-}
+    volumes:
+      - ./data:/app/data:ro
+      - ./synthetic-data:/app/synthetic-data:ro
+      - ./config:/app/config:ro
+      - ./scripts:/app/scripts:ro
+      - artifacts:/app/artifacts
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ "$$VUSTBENCH_PREPARE_BASELINE" = "1" ] && [ -f /app/data/buildings.geojson ] && [ -f /app/data/blocks.geojson ] && [ -f /app/data/bn_service_types.json ]; then
+          scratch_dir=$$(mktemp -d)
+          if python /app/scripts/prepare_service_inputs.py --viewer "$$scratch_dir/inputs"; then
+            export VUSTBENCH_SYNTHETIC_DATA_DIR="$$scratch_dir/inputs"
+          fi
+          exec python -m vustbench_app serve --prepare
+        fi
+        exec python -m vustbench_app serve
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    stop_grace_period: 15s
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  artifacts:

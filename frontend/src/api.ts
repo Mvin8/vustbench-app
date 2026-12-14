@@ -1,0 +1,247 @@
+import type { FeatureCollection, Geometry } from 'geojson';
+
+export interface City {
+  name: string;
+  population: number;
+  building_count: number;
+  blocks_count: number;
+  bounds: [number, number, number, number];
+  data_version: string;
+}
+
+export type LayerName = 'buildings' | 'blocks' | 'services';
+export interface IndicatorMap {
+  available: boolean;
+  layer: LayerName;
+  overview_layer?: LayerName;
+  overlays?: LayerName[];
+  field: string;
+  range: [number, number];
+  colors: string[];
+}
+
+export interface Indicator {
+  id: string;
+  number: string;
+  groups: { number: string; name: string }[];
+  name: string;
+  value: number | null;
+  unit: string;
+  precision: number;
+  scale: number;
+  status: 'ready' | 'partial' | 'missing' | 'unavailable' | 'not_applicable';
+  is_synthetic?: boolean;
+  is_test_method?: boolean;
+  source?: 'criteria';
+  dependencies?: {id: string; weight?: number}[];
+  operation?: 'service' | 'unavailable' | 'weighted_mean' | 'k_sd';
+  direction?: 'higher_is_better' | 'lower_is_better';
+  coverage?: number;
+  population_coverage?: number;
+  reason?: string | null;
+  todo?: string | null;
+  service?: string;
+  map: IndicatorMap | null;
+  run_id: string | null;
+}
+export type LayerData = FeatureCollection<Geometry, Record<string, unknown>> & {
+  metadata?: { truncated?: boolean };
+};
+
+export type ScenarioState = 'baseline' | 'scenario' | 'delta';
+export const scenarioStates: {value: ScenarioState; label: string}[] = [
+  {value: 'baseline', label: 'Исходное'},
+  {value: 'scenario', label: 'Проект'},
+  {value: 'delta', label: 'Изменение'},
+];
+
+export interface ScenarioBaseline {
+  id: string;
+  name: string;
+  is_synthetic: boolean;
+  bounds: City['bounds'];
+  example_block_ids?: string[];
+}
+
+export interface ScenarioAssignment {
+  id: string;
+  version: string;
+  baseline_id: string;
+  baseline_version: string;
+  is_synthetic: boolean;
+  blocks: LayerData;
+  contour: Geometry;
+}
+
+export type ScenarioFile = 'buildings' | 'aggregates' | 'services' | 'roads' | 'assessment';
+export type ScenarioFiles = Partial<Record<ScenarioFile, File>>;
+export type ComparedValue = number | string | boolean | null;
+
+interface ScenarioComparison {
+  id: string;
+  name: string;
+  unit?: string;
+  baseline?: ComparedValue;
+  scenario?: ComparedValue;
+  delta?: ComparedValue;
+  reason?: string | null;
+  layer_id?: string | null;
+}
+
+export interface ScenarioIndicator extends ScenarioComparison {
+  number?: string;
+  groups?: Indicator['groups'];
+  precision?: number;
+}
+
+export interface TravelStats {
+  reachable_share?: number | null;
+  within_share?: number | null;
+  minutes?: number | null;
+  reason?: string | null;
+}
+
+export interface RiskComponent extends ScenarioComparison {
+  value?: number | null;
+  baseline_value?: number | null;
+  scenario_value?: number | null;
+  raw_value?: number | null;
+  baseline_raw_value?: number | null;
+  weight?: number | null;
+  source?: unknown;
+  operation?: string;
+  status?: string;
+  components?: RiskComponent[];
+  normalization?: Record<string, unknown>;
+  input_sources?: Record<string, unknown>;
+  version?: string;
+  aggregation?: string;
+  baseline_check?: string;
+  scenario_check?: string;
+  counts?: Record<string, unknown>;
+  comparison?: {
+    population_baseline?: TravelStats;
+    population_scenario?: TravelStats;
+  };
+  cash_flows?: Record<string, unknown> | null;
+  is_synthetic?: boolean;
+}
+
+export interface RiskGroup extends RiskComponent {
+  value: number | null;
+  status: string;
+  components: RiskComponent[];
+  admissibility?: string;
+  admissibility_label?: string;
+}
+
+export interface ScenarioLayer {
+  id: string;
+  name: string;
+  unit: string;
+  range: [number, number];
+  delta_range?: [number, number];
+  colors?: string[];
+  precision?: number;
+}
+
+export interface ScenarioResult {
+  id: string;
+  name: string;
+  is_synthetic: boolean;
+  assignment_id: string;
+  assignment_version: string;
+  baseline_version: string;
+  scenario_version: string;
+  method_version: string;
+  city: City;
+  criteria: RiskGroup[];
+  layers: ScenarioLayer[];
+  indicators: ScenarioIndicator[];
+}
+
+export type ScenarioMap = {
+  kind: 'assignment';
+  baselineId: string;
+  selected: string[];
+  onToggle: (id: string) => void;
+} | {
+  kind: 'result';
+  resultId: string;
+  metricId: string;
+  state: ScenarioState;
+};
+
+export const assignmentDownload = (id: string) => `/api/scenario-assignments/${encodeURIComponent(id)}?download=true`;
+export const scenarioDownload = (id: string) => `/api/scenarios/${encodeURIComponent(id)}?download=true`;
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`/api${path}`, init);
+  if (!response.ok) {
+    let detail = `Ошибка запроса (${response.status})`;
+    try {
+      const body = (await response.json()) as { detail?: unknown; message?: unknown };
+      const value = body.detail ?? body.message;
+      if (typeof value === 'string') detail = value;
+      else if (Array.isArray(value)) {
+        const messages = value.flatMap(item => typeof item?.msg === 'string' ? [item.msg] : []);
+        if (messages.length) detail = messages.join('. ');
+      }
+    } catch {
+      // Preserve a useful status when the upstream is unavailable or returns HTML.
+    }
+    throw new ApiError(detail, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  city: (signal?: AbortSignal) => request<City>('/city', {signal}),
+  indicators: (signal?: AbortSignal) => request<{items: Indicator[]}>('/indicators', {signal}),
+  riskProfile: (signal: AbortSignal) => request<Pick<ScenarioResult, 'criteria' | 'method_version'>>('/risk-profile', {signal}),
+  indicatorLayer: (id: string, layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
+    request<LayerData>(`/indicators/${encodeURIComponent(id)}/layers/${layer}?${params}`, {signal}),
+  layer: (layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
+    request<LayerData>(`/layers/${layer}?${params}`, {signal}),
+  scenarioBaselines: (signal: AbortSignal) => request<{items: ScenarioBaseline[]}>('/scenario-baselines', {signal}),
+  scenarioBlocks: (baseline: string, params: URLSearchParams, signal: AbortSignal) =>
+    request<LayerData>(`/scenario-baselines/${encodeURIComponent(baseline)}/blocks?${params}`, {signal}),
+  createAssignment: (baseline: string, blockIds: string[]) =>
+    request<ScenarioAssignment>('/scenario-assignments', {method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({baseline_id: baseline, block_ids: blockIds})}),
+  createScenario: (assignment: ScenarioAssignment, name: string, files: ScenarioFiles) => {
+    const body = new FormData();
+    body.append('assignment_id', assignment.id);
+    body.append('assignment_version', assignment.version);
+    if (name) body.append('name', name);
+    for (const [role, file] of Object.entries(files)) if (file) body.append(role, file);
+    return request<ScenarioResult>('/scenarios', {method: 'POST', body});
+  },
+  scenarioLayer: (id: string, metric: string, state: ScenarioState, params: URLSearchParams, signal: AbortSignal) => {
+    const query = new URLSearchParams(params);
+    query.set('metric', metric);
+    query.set('state', state);
+    return request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/blocks?${query}`, {signal});
+  },
+  scenarioExample: async (role: ScenarioFile) => {
+    const response = await fetch(`/api/scenario-baselines/demo/example/${role}`);
+    if (!response.ok) throw new ApiError(`Файл контрольного примера недоступен (${response.status})`, response.status);
+    const extension = role === 'aggregates' || role === 'assessment' ? 'json' : 'geojson';
+    return new File([await response.blob()], `${role}.${extension}`, {type: 'application/json'});
+  },
+};
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Не удалось выполнить запрос';
+}
+
+export function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}

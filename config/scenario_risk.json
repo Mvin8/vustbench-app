@@ -1,0 +1,67 @@
+{
+  "version": "scenario-risk-1",
+  "pilot": true,
+  "source": "OpenSpec scenario-risk-mvp, предварительная методика v1",
+  "unit": "б.р.",
+  "scale": [0, 1],
+  "direction": "higher_is_worse",
+  "missing_policy": "require_mandatory_inputs",
+  "territory_aggregation": {
+    "population": {"unit": "чел.", "level": "block", "source": "population_balanced (B), population (S) или квартальный агрегат", "aggregation": "sum", "fields": ["population"]},
+    "floor_area": {"unit": "м²", "level": "block", "source": "поэтажная площадь зданий, building_area × storeys_count (B) или квартальный агрегат", "aggregation": "sum", "fields": ["build_floor_area"]},
+    "fsi": {"unit": "б.р.", "level": "block", "source": "поэтажная площадь и площадь фиксированного квартала BlocksNet", "aggregation": "sum_floor_area / block_area", "fields": ["build_floor_area", "block_area"]}
+  },
+  "groups": {
+    "goals": {
+      "name": "Недостижение целей",
+      "aggregation": "weighted_mean",
+      "inputs": {
+        "goal": {"unit": "единица показателя", "direction": "min, max или range по паспорту", "level": "territory", "source": "паспорт задания и показатель состояния", "aggregation": "сравнение на горизонте задания", "fields": ["indicator", "threshold", "scale", "horizon"], "required": true, "weight": 1}
+      }
+    },
+    "social": {
+      "name": "Социальный риск",
+      "aggregation": "max",
+      "inputs": {
+        "support": {"unit": "б.р.", "direction": "higher_is_better", "level": "territory, block", "source": "профиль поддержки по формуле (46), обеспеченность из каталога", "aggregation": "суммы спроса и удовлетворённого спроса, затем профиль четырёх компонентов", "fields": ["value", "composition"], "required": true}
+      }
+    },
+    "environment": {
+      "name": "Экологический риск",
+      "aggregation": "weighted_mean",
+      "inputs": {
+        "land_take": {"name": "Доля новой утраты природных территорий", "unit": "б.р.", "direction": "higher_is_worse", "level": "territory", "source": "природные территории обоих состояний или оценка из паспорта", "aggregation": "объединение полигонов утрат / площадь контура", "fields": ["land_take_m2", "territory_area_m2"], "required": true, "weight": 1},
+        "damage": {"name": "Относительный экологический ущерб", "unit": "б.р.", "direction": "higher_is_worse", "level": "territory", "source": "паспорт задания или assessment.json", "aggregation": "дополнительный ущерб / сопоставимая база", "fields": ["expected_damage", "reference_damage", "damage_unit"], "required": true, "weight": 1}
+      }
+    },
+    "transport": {
+      "name": "Транспортный риск",
+      "aggregation": "weighted_mean",
+      "modes": {
+        "walk": {"name": "Пешком", "weight": 1},
+        "car": {"name": "На автомобиле", "weight": 1},
+        "mixed": {"name": "С пересадками", "weight": 1}
+      },
+      "inputs": {
+        "reachable": {"name": "Доля достижимых целей", "unit": "б.р.", "direction": "higher_is_better", "level": "territory", "source": "контрольные точки, цели и граф режима", "aggregation": "доля с путём, по исходным весам", "fields": ["reachable_share"], "required": true, "weight": 1},
+        "within": {"name": "Доля целей в пределах норматива", "unit": "б.р.", "direction": "higher_is_better", "level": "territory", "source": "сопоставимые маршруты и временной норматив паспорта", "aggregation": "доля в нормативе, по исходным весам", "fields": ["within_share", "threshold_minutes"], "required": true, "weight": 1},
+        "time": {"name": "Среднее время сопоставимых маршрутов", "unit": "мин", "direction": "lower_is_better", "level": "territory", "source": "время маршрутов и шкала задержки паспорта", "aggregation": "среднее по общим достижимым парам, по исходным весам", "fields": ["minutes", "delay_scale_minutes"], "required": true, "weight": 1}
+      }
+    },
+    "legal": {
+      "name": "Правовой риск",
+      "aggregation": "mandatory_violation",
+      "inputs": {
+        "rule": {"unit": "единица правила", "direction": "по редакции правила", "level": "building", "source": "обязательные правила паспорта и атрибуты объектов", "aggregation": "проверка применимых пар объект — правило", "fields": ["field", "limit", "version", "scope"], "required": true}
+      }
+    },
+    "investment": {
+      "name": "Инвестиционный риск",
+      "aggregation": "weighted_mean",
+      "inputs": {
+        "cost": {"name": "Превышение бюджета", "unit": "валюта паспорта", "direction": "lower_is_better", "level": "territory", "source": "смета состояния и бюджет задания", "aggregation": "затраты на общем горизонте и в единых ценах", "fields": ["cost", "budget", "currency", "price_basis"], "required": true, "weight": 1},
+        "npv": {"name": "Недостижение целевого дисконтированного дохода", "unit": "валюта паспорта", "direction": "higher_is_better", "level": "territory", "source": "денежные потоки состояния и финансовый паспорт", "aggregation": "сумма дисконтированных потоков за 0…H", "fields": ["cash_flows", "npv_target", "npv_scale", "rate", "periods", "currency", "price_basis"], "required": true, "weight": 1}
+      }
+    }
+  }
+}

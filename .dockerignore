@@ -1,0 +1,14 @@
+.git/
+.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/node_modules/
+**/dist/
+data/
+synthetic-data/
+saved-artifacts/
+artifacts/
+.iduedu_cache/
+*.log
+.env
+.env.*

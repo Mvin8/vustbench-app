@@ -1,0 +1,207 @@
+html, body, #root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.app-layout {
+  height: 100dvh;
+  min-height: 0;
+}
+
+.app-header {
+  height: auto;
+  min-height: 64px;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #fff;
+  border-bottom: 1px solid #f0f0f0;
+  line-height: normal;
+}
+
+.brand.ant-typography {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.app-body, .map-content {
+  min-height: 0;
+}
+
+.app-body {
+  flex: 1;
+  overflow: hidden;
+}
+
+.app-sidebar {
+  height: 100%;
+  overflow: hidden;
+  border-left: 1px solid #f0f0f0;
+}
+
+.sidebar-content {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-tabs {
+  flex: none;
+  padding: 8px 20px 0;
+}
+
+.sidebar-tabs .ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding: 16px;
+}
+
+.sidebar-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: #f5f5f5;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: #bfbfbf;
+  border: 2px solid #f5f5f5;
+  border-radius: 5px;
+}
+
+.criteria-panel, .criteria-panel > .ant-space-item {
+  width: 100%;
+}
+
+.criterion-title {
+  white-space: normal;
+}
+
+.scenario-criterion-card .ant-card-head-title {
+  white-space: normal;
+}
+
+.criterion-current .ant-typography {
+  margin-top: 0;
+}
+
+.criteria-navigation .ant-breadcrumb {
+  margin-top: 8px;
+}
+
+.support-profile svg {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+}
+
+.indicator-sections .ant-collapse-content-box {
+  padding: 0 0 12px !important;
+}
+
+.indicator-sections .ant-collapse-header-text {
+  font-weight: 600;
+}
+
+.mobile-sidebar .ant-drawer-body {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.mobile-sidebar .sidebar-content {
+  padding: 0;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.city-map, .map-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.city-map {
+  position: relative;
+}
+
+.map-top-left {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  max-width: min(340px, calc(100% - 76px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.map-top-left > * {
+  pointer-events: auto;
+}
+
+.map-home {
+  position: absolute;
+  top: 90px;
+  right: 10px;
+}
+
+.map-selection {
+  position: absolute;
+  bottom: 36px;
+  left: 12px;
+  width: 330px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 48px);
+  overflow-y: auto;
+}
+
+.map-fatal {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(500px, 90%);
+}
+
+.initial-state {
+  padding: 24px;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+@media (max-width: 575px) {
+  .app-header {
+    padding: 12px;
+  }
+  .header-city {
+    display: none;
+  }
+  .map-top-left {
+    max-width: calc(100% - 70px);
+  }
+  .map-top-left .ant-card-body {
+    padding: 10px;
+  }
+}
