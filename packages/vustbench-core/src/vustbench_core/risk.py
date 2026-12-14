@@ -9,14 +9,15 @@ from shapely import union_all
 from .territory_effects import territory_effects
 
 
-SPB_VERSION = "spb-capitalization-1"
+SPB_VERSION = "spb-capitalization-2"
+SPB_VERSIONS = (SPB_VERSION, "spb-capitalization-1")
 
 
 def spb_profile(profile: dict) -> dict:
     """Профиль Петербурга сохраняет пять групп и меняет только инвестиционную оценку."""
     investment = profile["spb_investment"]
     return {
-        **profile, "version": SPB_VERSION, "pilot": True, "source": investment["source"],
+        **profile, "version": SPB_VERSION if "lineage" in profile else "spb-capitalization-1", "pilot": True, "source": investment["source"],
         "groups": {**profile["groups"], "investment": investment},
     }
 
@@ -81,7 +82,7 @@ def validate_profile(profile: dict) -> None:
         "legal": ("mandatory_violation", {"rule"}),
         "investment": ("weighted_mean", {"cost", "npv"}),
     }
-    if profile.get("version") == SPB_VERSION:
+    if profile.get("version") in SPB_VERSIONS:
         expected["investment"] = ("capitalization_loss", {"total", "project", "neighbors"})
     groups = profile.get("groups", {})
     if (not profile.get("version") or profile.get("scale") != [0, 1] or set(groups) != set(expected)
@@ -91,7 +92,7 @@ def validate_profile(profile: dict) -> None:
         group = groups[identifier]
         if set(group["inputs"]) != names or group.get("aggregation") != aggregation:
             raise ValueError(f"Некорректный состав входов или метод агрегации группы «{group['name']}».")
-        if aggregation == "weighted_mean":
+        if aggregation == "weighted_mean" and identifier not in profile.get("disabled", []):
             _validate_weights((item.get("weight") for item in group["inputs"].values()), group["name"])
     _validate_weights((mode.get("weight") for mode in groups["transport"]["modes"].values()), "Режимы транспорта")
 
@@ -113,12 +114,12 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if not isinstance(weights, dict) or set(weights) - {"environment", "transport", "investment"}:
         raise ValueError("Веса паспорта должны относиться к экологическим, транспортным или инвестиционным входам.")
     for group, overrides in weights.items():
-        if group == "investment" and profile["version"] == SPB_VERSION:
+        if group == "investment" and profile["version"] in SPB_VERSIONS:
             raise ValueError("Для риска снижения капитализации веса не применяются.")
         if not isinstance(overrides, dict) or set(overrides) - profile["groups"][group]["inputs"].keys():
             raise ValueError(f"Неизвестный вход во взвешивании критерия «{group}».")
         _validate_weights((item["weight"] for item in _input_definitions(profile, passport, group).values()), group)
-    goals = _entries(passport, "goals")
+    goals = [] if "goals" in profile.get("disabled", []) else _entries(passport, "goals")
     if goals:
         default = profile["groups"]["goals"]["inputs"]["goal"]["weight"]
         _validate_weights((goal.get("weight", default) for goal in goals), "Цели")
@@ -160,7 +161,7 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if modes:
         _validate_weights((settings.get("weight", mode_definitions[mode]["weight"])
                            for mode, settings in modes.items()), "Режимы транспорта")
-    if profile["version"] == SPB_VERSION:
+    if profile["version"] in SPB_VERSIONS:
         return
     finance = passport.get("finance", {})
     if not isinstance(finance, dict):
@@ -280,7 +281,8 @@ def _social(definition, passport, baseline, scenario):
         ))
     before = 0 if rows and all(row["baseline_value"] is not None for row in rows) else None
     value = max(row["value"] for row in rows) if rows and all(row["value"] is not None for row in rows) else None
-    return (value, before, _missing_reason(rows, "В задании не выбраны социальные группы.")), rows, {}
+    winners = [row["id"] for row in rows if value is not None and row["value"] == value]
+    return (value, before, _missing_reason(rows, "В задании не выбраны социальные группы.")), rows, {"max_groups": winners}
 
 
 def _environment(inputs, baseline, scenario, contour):
@@ -430,6 +432,9 @@ def _legal(definition, passport, baseline, scenario):
                 reason="Недостаточно данных проверки." if right[0] == "unknown" else "Правило неприменимо к объекту.",
                 rule=rule["id"], normalization={"type": rule["operator"], "limit": rule["limit"]},
                 baseline_check=left[0], scenario_check=right[0], present_in_baseline=left[0] == "violated",
+                violation_change=("persistent" if left[0] == right[0] == "violated" else
+                                  "new" if right[0] == "violated" and left[0] in {"compliant", "not_applicable"} else
+                                  "resolved" if left[0] == "violated" and right[0] in {"compliant", "not_applicable"} else None),
                 version=rule["version"], source=rule["source"], is_synthetic=rule.get("is_synthetic", False),
             ))
         if mandatory:
@@ -567,14 +572,16 @@ def evaluate_risks(profile: dict, passport: dict, baseline: RiskState, scenario:
                    transport: dict, contour, *, is_synthetic: bool = False, capitalization: dict | None = None) -> list[dict]:
     """Рассчитать оценки единым профилем. Контур и природные территории заданы в метрах."""
     validate_passport(profile, passport)
-    inputs = {group: _input_definitions(profile, passport, group) for group in profile["groups"]}
+    disabled = profile.get("disabled", [])
+    inputs = {group: _input_definitions(profile, passport, group) for group in profile["groups"] if group not in disabled}
     results = {
-        "goals": _goals(inputs["goals"]["goal"], passport, baseline, scenario),
+        "goals": (((None, None, None), [], {"status": "disabled"}) if "goals" in disabled
+                  else _goals(inputs["goals"]["goal"], passport, baseline, scenario)),
         "social": _social(inputs["social"]["support"], passport, baseline, scenario),
         "environment": _environment(inputs["environment"], baseline, scenario, contour),
         "transport": _transport(profile["groups"]["transport"], inputs["transport"], passport, transport),
         "legal": _legal(inputs["legal"]["rule"], passport, baseline, scenario),
-        "investment": (_capitalization(inputs["investment"], capitalization or {}) if profile["version"] == SPB_VERSION
+        "investment": (_capitalization(inputs["investment"], capitalization or {}) if profile["version"] in SPB_VERSIONS
                        else _investment(inputs["investment"], passport, baseline, scenario)),
     }
     rows = []

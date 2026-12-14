@@ -91,7 +91,7 @@ class DatasetStore:
     def block_statistics_path(self):
         return self.settings.artifacts_dir / "inputs" / self.city.metadata["data_version"] / f"{BLOCK_STATISTICS_VERSION}.parquet"
 
-    def block_statistics_layer(self, field, bbox, zoom):
+    def block_statistics_layer(self, field, bbox, zoom, *, estimated=False):
         path = self.block_statistics_path()
         key = ("block_statistics", path, path.stat().st_mtime_ns)
         with self._lock:
@@ -101,17 +101,19 @@ class DatasetStore:
                 while len(self._frames) > 8:
                     self._frames.popitem(last=False)
             frame = self._frames[key]
-        layer = frame.assign(is_estimated=estimated_mask(frame, field))
+        if field not in frame:
+            raise ValueError("Нет квартальных значений.")
+        layer = frame.assign(is_estimated=frame[field].notna() if estimated else estimated_mask(frame, field))
         return self.frame_collection(layer, "blocks", bbox, zoom, field, extra_fields=["is_estimated"])
 
-    def provision_layer(self, layer, sources, bbox, zoom, value_field):
+    def provision_layer(self, layer, sources, bbox, zoom, value_field, method=None):
         if layer == "buildings" and zoom < MIN_BUILDING_ZOOM:
             return self._collection([], 0, zoom, min_zoom=MIN_BUILDING_ZOOM)
-        key = ("provision_group", layer, tuple(run["id"] for _, run in sources))
+        key = ("provision_group", method, layer, tuple(run["id"] for _, run in sources))
         with self._lock:
             if key not in self._frames:
                 frames = [source.datasets._frame(layer, run["service"], run["id"]) for source, run in sources]
-                combined = (pd.concat(frames, ignore_index=True) if layer == "services" else combined_provision(frames))
+                combined = (pd.concat(frames, ignore_index=True) if layer == "services" else combined_provision(frames, method))
                 _ = combined.sindex
                 self._frames[key] = combined
             self._frames.move_to_end(key)

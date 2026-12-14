@@ -24,7 +24,8 @@ from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.catalog import read_catalog
 from vustbench_core.datasets import fingerprint, load_city, read_geometry
 from vustbench_core.risk import spb_profile, SPB_VERSION
-from vustbench_core.scenario import SCENARIO_INPUT_VERSION
+from vustbench_core.indicator_links import annotate, validate_links, resolve_reference
+from vustbench_core.scenario import SCENARIO_INPUT_VERSION, replace_zones
 from vustbench_core.scenario_calculation import calculate_scenario, validate_assignment
 from vustbench_core.scenario_network import NETWORK_VERSION
 
@@ -36,7 +37,7 @@ from .runs import RunStore
 from .settings import Settings
 from .workspaces import MAX_UPLOAD_BYTES, Workspaces, _json, _save
 
-ROLES = ("buildings", "aggregates", "services", "roads", "assessment")
+ROLES = ("buildings", "aggregates", "services", "roads", "assessment", "zones")
 HASH_ID = re.compile(r"[0-9a-f]{64}")
 VERSIONS = {name: version(name) for name in ("vustbench-app", "vustbench-core", "blocksnet", "iduedu", "objectnat", "geopandas", "shapely")}
 
@@ -119,7 +120,7 @@ class Baseline:
         source = self.settings.data_dir
         inputs = {name: source / name for name in (
             "blocks.geojson", "buildings.geojson", "territory.json", "bn_service_types.json",
-            "scenario_passport.json", "assessment.json",
+            "scenario_passport.json", "assessment.json", "functional_zones.geojson", "land_use_rules.json",
         )}
         inputs.update({f"services/{path.name}": path for path in (source / "services").glob("*.geojson")})
         inputs.update({f"graph:{mode}": path for mode, path in self.graph_paths().items()})
@@ -260,9 +261,16 @@ def _statistics(result, blocks, definitions, profile):
                 row["estimated"] = _estimated(left_flags.at[block_id], right_flags.at[block_id])
         if left.get("is_estimated") or right.get("is_estimated"):
             meta["estimated"] = _estimated(left.get("is_estimated"), right.get("is_estimated"))
+        mismatch = left.get("composition") != right.get("composition") or left.get("unit") != right.get("unit")
+        comparison = _comparison(left.get("value"), right.get("value"))
+        if mismatch:
+            comparison["delta"] = None
+            if layer_id:
+                for block in block_layers[layer_id].values():
+                    block["delta"] = None
         indicators.append({"id": key, "name": name, "unit": unit, **meta, "layer_id": layer_id,
-                           **_comparison(left.get("value"), right.get("value")),
-                           "reason": right.get("reason") or left.get("reason"),
+                           **comparison,
+                           "reason": "Несопоставимые единицы или состав." if mismatch else right.get("reason") or left.get("reason"),
                            "source": {"baseline": left, "scenario": right},
                            "definition": profile["territory_aggregation"].get(key, definition)})
 
@@ -371,6 +379,10 @@ class ScenarioStore:
         if profile["version"] == SPB_VERSION:
             definitions.extend(definition_store.block_definitions())
         models = {"risk": profile, "support": support, "norms": norms, "indicators": definitions}
+        if profile.get("lineage"):
+            models["calculations"] = _json(self.settings.configuration("indicators.json"))["calculations"]
+            validate_links(passport, definitions, models["calculations"])
+            inputs["links_version"] = profile["lineage"]["version"]
         revision = _hash({"assignment": inputs, "models": models})
         folder = self.root / "assignments" / revision
         assignment = {**inputs, "id": revision, "version": revision}
@@ -402,15 +414,16 @@ class ScenarioStore:
             except (ValueError, UnicodeError) as error:
                 raise ValueError(f"Файл «{role}»: {error}") from error
             parts[role] = data
-        if not set(parts) & {"buildings", "aggregates"}:
-            raise ValueError("Приложите застройку или квартальные агрегаты.")
+        if not set(parts) & {"buildings", "aggregates", "zones"}:
+            raise ValueError("Приложите застройку, квартальные агрегаты или функциональные зоны.")
         base = self.baseline(assignment["baseline_id"])
         if _hash(base.inputs()) != assignment["baseline_version"]:
             raise ValueError("Исходные данные задания изменились. Сформируйте новый паспорт.")
         name = (name or "").strip() or "Сценарий"
         input_hashes = {role: hashlib.sha256(raw).hexdigest() for role, raw in uploaded.items()}
         computation = {"assignment": assignment_version, "inputs": input_hashes,
-                       "network": NETWORK_VERSION, "schema": SCENARIO_INPUT_VERSION, "versions": VERSIONS}
+                       "network": NETWORK_VERSION, "schema": SCENARIO_INPUT_VERSION, "versions": VERSIONS,
+                       "calculation_revision": "indicator-scenario-2"}
         scenario_version = _hash(computation)
         run_id = _hash({"scenario_version": scenario_version, "name": name})
         target = self.root / "runs" / run_id
@@ -418,6 +431,19 @@ class ScenarioStore:
             if (target / "result.json").is_file():
                 return _json(target / "result.json")
             models = _json(self.root / "assignments" / assignment_id / "models.json")
+            if models["risk"].get("lineage"):
+                for assessment in (assignment["passport"].get("baseline_assessment", {}), parts.get("assessment", {})):
+                    external = assessment.get("indicators", {})
+                    resolved = {}
+                    for ref, row in external.items():
+                        key = resolve_reference(ref, models["indicators"])
+                        if key in resolved or key not in models["calculations"]:
+                            raise ValueError(f"Повтор или неизвестный ID {ref}.")
+                        if not isinstance(row, dict) or row.get("unit") != models["calculations"][key]["unit"]:
+                            raise ValueError(f"Некорректная единица {ref}.")
+                        resolved[key] = row
+                    if external:
+                        assessment["indicators"] = resolved
             city = replace(base.city(), blocks=base.blocks())
             selected = _block_selection(city.blocks, assignment["block_ids"])
             contour = _block_selection(city.blocks, assignment["contour_block_ids"])
@@ -427,14 +453,28 @@ class ScenarioStore:
                        if parts[role].get("features") == [] else "provided") for role in ROLES
             }
             requested = set(specs.get("service_types", []))
-            requested.update(goal["indicator"].split(":", 1)[1] for goal in specs.get("goals", [])
-                             if goal["indicator"].startswith("provision:"))
+            if "goals" not in models["risk"].get("disabled", []):
+                requested.update(goal["indicator"].split(":", 1)[1] for goal in specs.get("goals", [])
+                                 if goal["indicator"].startswith("provision:"))
             requested.update(kind for mode in specs.get("transport", {}).values() for kind in mode.get("target_types", []))
             is_synthetic = assignment["is_synthetic"] or any(data.get("is_synthetic") is True for data in parts.values())
 
+            zoning = None
+            source = base.settings.data_dir
+            has_zoning = not base.synthetic and all((source / f).is_file() for f in
+                                                    ("land_use_rules.json", "functional_zones.geojson"))
+            if "zones" in parts and not has_zoning:
+                raise ValueError("Для замены зон нужны исходные зоны и справочник кодов.")
+            if has_zoning:
+                rules = _json(source / "land_use_rules.json")
+                existing = read_geometry(source / "functional_zones.geojson", "zone")
+                revised = replace_zones(existing, selected, parts.get("zones"), rules)
+                waste = source / "services/landfill.geojson"
+                zoning = existing, revised, rules, read_geometry(waste, "waste") if waste.is_file() else None
+
             def land_evaluator(buildings, aggregates, walk):
                 return land.project_land(base, selected, buildings, aggregates, walk,
-                                         scenario_version if "roads" in parts else None)
+                                         scenario_version if "roads" in parts else None, **({"zones": zoning[1]} if zoning else {}))
 
             with_land = assignment["method_version"] == SPB_VERSION
             services, errors = ((base.demo()[4], {}) if base.synthetic else
@@ -443,7 +483,7 @@ class ScenarioStore:
             evaluation = calculate_scenario(
                 city, selected, contour, specs, models["risk"], models["support"], models["norms"],
                 services, base.graphs(), parts, models["indicators"],
-                cached_totals=cached, service_errors=errors,
+                cached_totals=cached, service_errors=errors, zoning=zoning,
                 is_synthetic=is_synthetic, land_evaluator=land_evaluator if with_land else None,
             )
             indicators, layers, block_layers = _statistics(evaluation, contour, models["indicators"], models["risk"])
@@ -477,6 +517,8 @@ class ScenarioStore:
                 values = evaluation["capitalization"]
                 output["capitalization"] = values
                 output["land_blocks"] = _geojson(city.blocks.loc[values["zone_ids"], ["id", "geometry"]])
+            if models["risk"].get("lineage"):
+                output["lineage"] = annotate(output, models)
             if _hash(base.inputs()) != assignment["baseline_version"]:
                 raise ValueError("Исходные данные изменились во время расчёта. Сформируйте новый паспорт.")
             target.mkdir(parents=True, exist_ok=True)
@@ -528,7 +570,7 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
             profile = spb_profile(profile)
         criteria = [{
             "id": identifier, "name": group["name"], "unit": profile["unit"], "scale": profile["scale"],
-            "value": None, "status": "missing", "components": [],
+            "value": None, "status": "disabled" if identifier in profile.get("disabled", []) else "missing", "components": [],
         } for identifier, group in profile["groups"].items()]
         return {"criteria": criteria, "method_version": profile["version"]}
 

@@ -9,6 +9,7 @@ const fileFields: {role: ScenarioFile; label: string}[] = [
   {role: 'buildings', label: 'Здания'},
   {role: 'aggregates', label: 'Квартальные агрегаты'},
   {role: 'services', label: 'Сервисы'},
+  {role: 'zones', label: 'Функциональные зоны'},
   {role: 'roads', label: 'Дороги'},
   {role: 'assessment', label: 'Входы оценки'},
 ];
@@ -67,7 +68,7 @@ export default function ScenarioPanel({baseline, onBaseline, blockIds, onBlocks,
   };
 
   const createScenario = async () => {
-    if (!assignment || (!files.buildings && !files.aggregates)) return;
+    if (!assignment || (!files.buildings && !files.aggregates && !files.zones)) return;
     setPending('scenario');
     setError(undefined);
     try {onResult(await api.createScenario(assignment, name.trim(), files));}
@@ -163,8 +164,8 @@ export default function ScenarioPanel({baseline, onBaseline, blockIds, onBlocks,
         <label className="field-label">Название сценария
           <Input value={name} disabled={!!pending} maxLength={100} onChange={event => setName(event.target.value)} />
         </label>
-        <Typography.Text>Загрузите здания GeoJSON или квартальные агрегаты. Остальные слои можно приложить отдельно.</Typography.Text>
-        {fileFields.map(({role, label}) => <Space wrap key={role}>
+        <Typography.Text>Загрузите здания GeoJSON, квартальные агрегаты или функциональные зоны. Остальные слои можно приложить отдельно.</Typography.Text>
+        {fileFields.filter(({role}) => role !== 'zones' || baseline?.id !== 'demo').map(({role, label}) => <Space wrap key={role}>
           <Upload accept=".json,.geojson,application/json,application/geo+json" showUploadList={false} disabled={!!pending}
             beforeUpload={file => {setFiles(previous => ({...previous, [role]: file})); return false;}}>
             <Button icon={<UploadOutlined />}>{label}</Button>
@@ -176,7 +177,7 @@ export default function ScenarioPanel({baseline, onBaseline, blockIds, onBlocks,
           <Button size="small" disabled={!!pending} onClick={() => void prepareExample(false)}>Контрольные здания</Button>
           <Button size="small" disabled={!!pending} onClick={() => void prepareExample(true)}>Полный контрольный пример</Button>
         </Space>}
-        <Button type="primary" loading={pending === 'scenario'} disabled={!!pending || (!files.buildings && !files.aggregates)}
+        <Button type="primary" loading={pending === 'scenario'} disabled={!!pending || (!files.buildings && !files.aggregates && !files.zones)}
           onClick={() => void createScenario()}>Рассчитать сценарий</Button>
       </Space>
     </Card>}

@@ -51,7 +51,9 @@ export default function App() {
     const definition=catalog.items.find(item=>item.id===row.id);
     const layer=scenarioResult.layers.find(item=>item.id===row.layer_id);
     const value=row[scenarioState];
+    const parts = scenarioState === 'delta' ? undefined : row.source?.[scenarioState];
     return {
+      details:parts?.components ? parts : undefined,
       id:row.id, name:definition?.name ?? row.name, number:row.number ?? definition?.number ?? '',
       groups:row.groups ?? definition?.groups ?? [], unit:row.unit ?? definition?.unit ?? '',
       precision:row.precision ?? definition?.precision ?? 3, scale:1,

@@ -44,7 +44,9 @@ def compute(args: argparse.Namespace) -> int:
         print(f"[{stage}] {message}", flush=True)
 
     try:
-        item = next((item for item in load_catalog(data_dir) if item["name"] == args.service), None)
+        policy = getattr(args, "selection_policy", None)
+        catalog = load_catalog(data_dir, policies={args.service: policy}) if policy else load_catalog(data_dir)
+        item = next((item for item in catalog if item["name"] == args.service), None)
         if item is None:
             raise ValueError(f"Unknown service type: {args.service}")
         if item.get("available") is False:
@@ -60,6 +62,7 @@ def compute(args: argparse.Namespace) -> int:
             graph_path=args.graph_path or settings.graph_path,
             osm_id=args.osm_id or settings.osm_id,
             export_geojson=not getattr(args, "no_geojson", False),
+            **({"selection_policy": policy} if policy else {}),
         )
         result = normalize_run(result)
         if result.get("status") != "completed" or result.get("id") != run["id"]:
@@ -86,6 +89,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--prepare", action="store_true", help="Prepare file-defined baseline before starting the viewer")
     commands.add_parser("prepare", help="Prepare all indicators declared in the model configuration")
+    prepared = commands.add_parser("evaluate", help="Calculate independent indicators from a prepared delivery")
+    prepared.add_argument("directory", type=Path)
+    prepared.add_argument("--synthetic", action="store_true")
+    prepared.add_argument("--base", type=Path)
+    prepared.add_argument("--previous", type=Path)
     baseline = commands.add_parser("compute", help="Compute and persist a service-provision baseline")
     baseline.add_argument("--data-dir", type=Path)
     baseline.add_argument("--artifacts-dir", type=Path)
@@ -96,6 +104,19 @@ def main(argv: list[str] | None = None) -> int:
     baseline.add_argument("--osm-id", type=int, help="OSM territory relation id, if required by the core")
     baseline.add_argument("--no-geojson", action="store_true", help="Save Parquet results without duplicate GeoJSON exports")
     args = parser.parse_args(argv)
+    if args.command == "evaluate":
+        from .prepared import evaluate, load_delivery, save_report, compare_reports
+        from .supplemental import read
+        settings = Settings.from_env()
+        delivery = load_delivery(args.directory, synthetic=args.synthetic)
+        rules = read(settings.configuration("indicators.json"))["calculations"]
+        base = read(args.base) if args.base else None
+        previous = read(args.previous) if args.previous else None
+        report = evaluate(delivery, rules, previous=previous, base=base)
+        if delivery.header["state"] == "S":
+            report["comparison"] = compare_reports(base, report)
+        print(save_report(settings.artifacts_dir / "deliveries", report))
+        return 0
     if args.command == "compute":
         return compute(args)
     if args.command == "prepare" or args.prepare:

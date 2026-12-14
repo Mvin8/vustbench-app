@@ -81,14 +81,14 @@ def _version(inputs):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _predict(settings, city, buildings, accessibility, *, project_ids=(), aggregates=None):
+def _predict(settings, city, buildings, accessibility, *, project_ids=(), aggregates=None, zones=None):
     from catboost import CatBoostRegressor
 
     config = configuration(settings)
     model = CatBoostRegressor()
     model.load_model(str(settings.data_dir / config["model"]))
     features = prepare_land_features(
-        city.blocks, buildings, read_geometry(settings.data_dir / "functional_zones.geojson", "zone"),
+        city.blocks, buildings, zones if zones is not None else read_geometry(settings.data_dir / "functional_zones.geojson", "zone"),
         _json(settings.data_dir / "land_use_rules.json"), accessibility,
         project_ids=project_ids, aggregates=aggregates,
     )
@@ -224,7 +224,7 @@ def _numbers(series):
     return {str(k): float(v) if pd.notna(v) else None for k, v in series.items()}
 
 
-def project_land(base, selected, buildings, aggregates, walk, road_version):
+def project_land(base, selected, buildings, aggregates, walk, road_version, *, zones=None):
     """Reuse the city weights' spatial context, even for one selected block."""
     settings = base.settings
     blocks = base.blocks()
@@ -243,7 +243,7 @@ def project_land(base, selected, buildings, aggregates, walk, road_version):
                 blocks, settings.data_dir, settings.artifacts_dir, walk_path=settings.graph_path,
                 scenario_walk=walk, scenario_version=road_version,
             )
-        after = _predict(settings, base.city(), buildings, access, project_ids=selected.index, aggregates=aggregates)
+        after = _predict(settings, base.city(), buildings, access, project_ids=selected.index, aggregates=aggregates, zones=zones)
         comparison.update(scenario=_numbers(after.land_value.loc[zone]),
                           network_version=network["version"])
         for label, frame in (("baseline", before), ("scenario", after)):

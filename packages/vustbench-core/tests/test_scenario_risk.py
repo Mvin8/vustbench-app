@@ -10,7 +10,12 @@ from vustbench_core.risk import RiskState, evaluate_risks, spb_profile, validate
 @pytest.fixture
 def profile():
     path = Path(__file__).resolve().parents[3] / "config" / "scenario_risk.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    # Explicit compatibility profile for the original six-group examples.
+    legacy = json.loads(path.read_text(encoding="utf-8"))
+    legacy.pop("disabled", None)
+    legacy.pop("lineage", None)
+    legacy["version"] = "scenario-risk-1"
+    return legacy
 
 
 def ratings(profile, passport, baseline=None, scenario=None, transport=None, contour=None, **options):
@@ -278,3 +283,29 @@ def test_spb_zero_baseline_unmatched_ids_and_missing_source(profile):
     assert result["value"] is None and result["components"][0]["coverage"]["comparable"] == 0
     error = {"reason": "Недоступен граф."}
     assert ratings(city, {}, capitalization=error)["investment"]["reason"] == error["reason"]
+
+
+def test_disabled_goals_skip_evaluation(monkeypatch):
+    from vustbench_core import risk
+    current = json.loads((Path(__file__).resolve().parents[3] / "config/scenario_risk.json").read_text())
+    monkeypatch.setattr(risk, "_goals", lambda *args: pytest.fail("disabled goals were evaluated"))
+    result = ratings(current, {"goals": [goal("9.1.2", "б.р.", .9, .2)]})
+    assert result == ratings(current, {})
+    assert result["goals"]["status"] == "disabled"
+    assert result["goals"]["value"] is result["goals"]["delta"] is None
+
+
+def test_equal_area_shift_and_violation_history(profile):
+    original = RiskState(buildings=[{"id":"a","height":25},{"id":"b","height":10}],
+                         environment={"natural_areas":[box(0,0,500,1000)], "source":"B"})
+    project = RiskState(buildings=[{"id":"a","height":25},{"id":"b","height":21}],
+                        environment={"natural_areas":[box(100,0,600,1000)], "source":"S",
+                                     "expected_damage":30,"damage_unit":"unit","reference_damage":100})
+    result = ratings(profile, {"rules":[rule("height","height",20,"м")]}, original, project)
+    env = result["environment"]
+    assert [r["value"] for r in env["components"]] == pytest.approx([.1,.3])
+    assert env["value"] == pytest.approx(.2)
+    checks = result["legal"]["components"][0]["components"]
+    assert [r["violation_change"] for r in checks] == ["persistent","new"]
+    del project.environment["reference_damage"]
+    assert ratings(profile, {}, original, project)["environment"]["value"] is None

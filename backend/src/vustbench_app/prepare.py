@@ -23,8 +23,8 @@ def _prepare_services(indicators: IndicatorStore, definitions: list[dict]) -> in
 
     settings, datasets, runs = indicators.settings, indicators.datasets, indicators.runs
     jobs = {}
-    available = {item["name"] for item in datasets.catalog() if item.get("available") is not False}
-    for definition in definitions:
+    available = {name for name, item in indicators.city_catalog.items() if item.get("available") is not False and item.get("service_count", 1)}
+    for definition in indicators.service_definitions() if indicators.profile else definitions:
         for service in provision_services(definition):
             source = settings.data_dir / "services" / f"{service}.geojson"
             if source.is_file() and service in available:
@@ -37,13 +37,19 @@ def _prepare_services(indicators: IndicatorStore, definitions: list[dict]) -> in
             continue
         print(f"{prefix}: computing", flush=True)
         run = runs.create(definition["service"], "walk", owner="prepare")
-        with (runs.directory(run["id"]) / "worker.log").open("w", encoding="utf8") as log:
-            with redirect_stdout(log), redirect_stderr(log):
-                code = compute(Namespace(
-                    data_dir=settings.data_dir, artifacts_dir=settings.artifacts_dir,
-                    service=definition["service"], mode="walk", run_id=run["id"],
-                    graph_path=settings.graph_path, osm_id=settings.osm_id, no_geojson=True,
-                ))
+        try:
+            with (runs.directory(run["id"]) / "worker.log").open("w", encoding="utf8") as log:
+                with redirect_stdout(log), redirect_stderr(log):
+                    code = compute(Namespace(
+                        data_dir=settings.data_dir, artifacts_dir=settings.artifacts_dir,
+                        service=definition["service"], mode="walk", run_id=run["id"],
+                        selection_policy=definition.get("selection_policy"),
+                        graph_path=settings.graph_path, osm_id=settings.osm_id, no_geojson=True,
+                    ))
+        except Exception as error:
+            logging.exception("Ошибка подготовки %s", definition["service"])
+            runs.mark_failed(run, "Ошибка расчёта", error={"details": str(error)})
+            code = 1
         saved = runs.read(run["id"])
         if code:
             failures += 1
@@ -62,20 +68,48 @@ def _save_json(path: Path, value: dict) -> None:
 
 def _save_report(store: IndicatorStore) -> dict:
     directory = store.settings.artifacts_dir
-    items = store.rows()
+    publication = store.publication()
+    items = publication["items"]
     counts = Counter(dict.fromkeys(("ready", "missing_input", "missing_method", "failed"), 0))
     counts.update(item["status"] for item in items)
-    report = {"data_version": store.datasets.city_metadata()["data_version"], "counts": counts, "items": items}
+    report = {"data_version": store.datasets.city_metadata()["data_version"], "counts": counts, **publication}
     if store.block_metrics:
         report["block_metrics"] = [store.resolve(row) for row in store.block_definitions()]
     _save_json(directory / "indicators.json", report)
     fields = ["id", "number", "name", "unit", "value", "status", "reason", "source",
-              "is_test_method", "is_synthetic", "run_id"]
+              "is_test_method", "is_synthetic", "is_estimated", "run_id", "method_version", "basis", "details"]
     with NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8-sig", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=fields, extrasaction="ignore", delimiter=";")
         writer.writeheader()
-        writer.writerows(items)
+        for row in items:
+            details = row.get("details", {})
+            writer.writerow({**row, "method_version": details.get("method_version"), "basis": details.get("basis"),
+                             "details": json.dumps(details, ensure_ascii=False, allow_nan=False)})
     Path(file.name).replace(directory / "indicators.csv")
+    if publication.get("supplemental"):
+        from .supplemental import read
+        rules = read(store.settings.configuration("indicators.json"))["calculations"]
+        extra = [r for r in items if rules[r["id"]]["source"] == "Входы"]
+        if len(extra) != 77:
+            raise ValueError("Нарушена ведомость дополнений.")
+        for name, rows in [("coverage-77.csv", extra), ("catalog-114.csv", items)]:
+            with NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8-sig", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=["id","number","name","unit","value","origin","period",
+                    "source","links","basis","reason","is_estimated","coverage","retrieved"], extrasaction="ignore", delimiter=";")
+                writer.writeheader()
+                for row in rows:
+                    d = row.get("details", {})
+                    writer.writerow({**row, **d, "links": " ".join(d.get("links", [])),
+                                     "coverage": json.dumps(d.get("coverage"), ensure_ascii=False)})
+            Path(file.name).replace(directory / name)
+    if "services" in publication:
+        services = publication["services"]
+        with NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(services[0]) if services else ["service", "value", "reason"],
+                                    delimiter=";")
+            writer.writeheader()
+            writer.writerows(services)
+        Path(file.name).replace(directory / "service_provision.csv")
     print(f"City indicators: {counts['ready']}/{len(items)} ready, {counts['failed']} failed", flush=True)
     return report
 
@@ -95,17 +129,35 @@ def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = N
     pending = {}
     targets, limits = {}, {}
     catalog = {row["name"]: row for row in store.datasets.catalog()}
+    from .city_estimates import CityEstimates
+
     definitions = store.definitions() + store.block_definitions()
+    estimates = CityEstimates(store) if store.profile else None
+    frame = None
+    walking = {}
+    previous_layers = store.statistics.get("block_layers", {})
+    cached = {}
+    if estimates and previous_layers and store.datasets.block_statistics_path().is_file():
+        import pandas as pd
+        try:
+            cached = pd.read_parquet(store.datasets.block_statistics_path(), columns=list(previous_layers))
+        except (ValueError, OSError):
+            logging.warning("Перестраиваем квартальные слои после изменения набора колонок.")
     for definition in definitions:
         calculator = definition["calculator"]
+        if calculator == "city_estimate":
+            entries[definition["id"]] = estimates.prepare(definition)
+            continue
         if calculator not in {"city_extent", "walk_accessibility"}:
             continue
         key = definition["id"]
         version = store.city_input_version(definition)
         previous = store.statistics.get("items", {}).get(key, {})
         if calculator == "walk_accessibility" and previous.get("version") == version and previous.get("value") is not None:
-            entries[key] = previous
-            continue
+            layer_version = store.layer_version(definition, {"id": key, **previous})
+            if not estimates or (key in cached and previous_layers[key]["version"] == layer_version):
+                entries[key] = previous
+                continue
         entry = entries[key] = {"version": version}
         if calculator == "city_extent":
             pending[key] = definition["result_field"]
@@ -137,30 +189,40 @@ def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = N
                     "ready": len(known), "total": int(frame.area_km2.gt(0).sum()),
                     "upper": max(0.001, float(known.quantile(0.99))) if len(known) else None,
                 })
-            path = store.datasets.block_statistics_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-                frame.to_parquet(tmp)
-            Path(tmp.name).replace(path)
-            with NamedTemporaryFile(dir=settings.artifacts_dir, delete=False, mode="w", encoding="utf-8-sig", newline="") as tmp:
-                frame[["id", "population", *pending.values(), *ESTIMATE_COUNTS]].to_csv(tmp, index=False, sep=";")
-            Path(tmp.name).replace(settings.artifacts_dir / "block_statistics.csv")
         except Exception:
+            frame = None
             logging.exception("Block statistics failed")
             for key in pending:
                 entries[key].update(value=None, details=None, status="failed", reason="Ошибка расчёта по кварталам.")
     if targets:
         try:
             graph = read_urban_graph(settings.graph_path)
-            result = walk_accessibility(store.datasets.city.buildings, targets, limits, graph)
+            result = walk_accessibility(store.datasets.city.buildings, targets, limits, graph,
+                                        estimates.membership if estimates else None)
+            del graph
         except Exception:
             logging.exception("Walking accessibility failed")
             result = {name: {"status": "failed", "reason": "Ошибка расчёта пешеходной доступности."}
                       for name in targets}
         for definition in definitions:
             if definition["calculator"] == "walk_accessibility" and definition["service"] in result:
-                entries[definition["id"]].update(result[definition["service"]])
+                entry = result[definition["service"]]
+                if "blocks" in entry:
+                    walking[definition["id"]] = entry.pop("blocks")
+                entries[definition["id"]].update(entry)
     store.statistics = {"items": entries}
+    if frame is not None:
+        from .block_layers import prepare_layers
+        layers = prepare_layers(estimates, frame, previous_layers, cached, walking, definitions) if estimates else {}
+        store.statistics["block_layers"] = layers
+        path = store.datasets.block_statistics_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            frame.to_parquet(tmp)
+        Path(tmp.name).replace(path)
+        with NamedTemporaryFile(dir=settings.artifacts_dir, delete=False, mode="w", encoding="utf-8-sig", newline="") as tmp:
+            frame[["id", "population", *pending.values(), *ESTIMATE_COUNTS, *layers]].to_csv(tmp, index=False, sep=";")
+        Path(tmp.name).replace(settings.artifacts_dir / "block_statistics.csv")
     _save_json(settings.artifacts_dir / "statistics.json", store.statistics)
     return _save_report(store)
 

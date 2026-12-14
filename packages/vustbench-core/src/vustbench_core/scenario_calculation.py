@@ -146,7 +146,7 @@ def _transport(before, after, baseline_graphs, scenario_graphs, before_services,
 
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
                        baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
-                       cached_totals=None, service_errors=None):
+                       cached_totals=None, service_errors=None, zoning=None):
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -154,24 +154,28 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         raise ValueError("Не удалось выбрать метрическую проекцию задания.")
     metric_blocks = contour.to_crs(metric_crs).geometry
     contour_geometry = union_all(metric_blocks)
-    detailed = "buildings" in inputs
+    inherit = "zones" in inputs and not ({"buildings", "aggregates"} & inputs.keys())
+    detailed = "buildings" in inputs or inherit
     recover_areas = profile["version"] == SPB_VERSION
     project = import_buildings(
         inputs["buildings"], selected, metric_crs, passport.get("building_recovery", {}), recover_areas=recover_areas,
-    ) if detailed else None
+    ) if "buildings" in inputs else None
     aggregates = import_aggregates(inputs["aggregates"], selected) if "aggregates" in inputs else None
     before, after = combine_buildings(city.buildings, blocks, selected, project)
-    removed = before.index[before.block_id.isin(selected.index)]
+    if inherit:
+        after = before.copy()
+    removed = [] if inherit else before.index[before.block_id.isin(selected.index)]
     supplemental = import_services(inputs["services"], selected, project, norms) if "services" in inputs else None
     after_services = {
         kind: replace_services(layer, supplemental.loc[supplemental.service_type.eq(kind)] if supplemental is not None else None,
                                selected, removed)
         for kind, layer in baseline_services.items() if layer is not None
     }
-    availability = after_services if supplemental is not None else dict.fromkeys(after_services)
+    availability = after_services if supplemental is not None else (baseline_services if inherit else dict.fromkeys(after_services))
     requested = set(passport.get("service_types", norms))
-    requested.update(goal["indicator"].split(":", 1)[1] for goal in passport.get("goals", [])
-                     if goal["indicator"].startswith("provision:"))
+    if "goals" not in profile.get("disabled", []):
+        requested.update(goal["indicator"].split(":", 1)[1] for goal in passport.get("goals", [])
+                         if goal["indicator"].startswith("provision:"))
     needed_norms = {kind: norm for kind, norm in norms.items() if kind in requested}
     scenario_graphs = replace_roads(baseline_graphs, inputs.get("roads"), selected.geometry)
     support_ids = passport.get("social_groups", [])
@@ -235,6 +239,8 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                 put(key, totals[field], spec["unit"], "Застройка в фиксированных кварталах",
                     missing if totals[field] is None else None,
                     is_estimated=totals[field] is not None and bool(estimated.any()))
+        if profile.get("lineage"):
+            put(profile["lineage"]["contour"], contour_geometry.area / 1e6, "кв.км.", "Контур задания")
         if all_city:
             unassigned = buildings.loc[~buildings.block_id.isin(contour_index), "population"].sum(skipna=False)
             recorded = indicators["population"]["value"]
@@ -257,6 +263,28 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
             put(definition["id"], (supplied / demand if demand and complete else None),
                 definition.get("unit") or "б.р.", "Нормативный каталог, IduEdu и ObjectNat", reason,
                 demand=demand if complete else None, supplied=supplied if complete else None)
+            if definition.get("group_method") == "mean_available":
+                from .aggregation import mean_available
+                parts = []
+                for kind in types:
+                    entry = service_totals.get(kind, {})
+                    quantity = entry.get("demand")
+                    value = entry["supplied"] / quantity if quantity else None
+                    parts.append(dict(service=kind, name=definition.get("labels", {}).get(kind) or norms.get(kind, {}).get("name_ru") or kind,
+                                      hidden=value is None and kind in definition.get("hide_unavailable", []),
+                                      value=value, demand=quantity, within=entry.get("supplied"),
+                                      minutes=norms.get(kind, {}).get("accessibility"),
+                                      reason=None if value is not None else reasons.get(kind, "Нет данных типа.")))
+                known = [p for p in parts if p["value"] is not None]
+                for part in known:
+                    part["weight"] = 1 / len(known)
+                put(definition["id"], float(mean_available([p["value"] for p in known])) if known else None,
+                    definition["unit"], "Среднее доступных сервисов", None if known else reason,
+                    components=parts, composition=[p["service"] for p in known], is_estimated=not complete,
+                    method="mean_available", basis=f"Среднее по типам ({len(known)})")
+                if known:
+                    measures[definition["id"]] = pd.DataFrame(
+                        {p["service"]: service_blocks[p["service"]] for p in known}).mean(axis=1)
             if len(types) == 1 and types[0] in service_blocks:
                 measures[definition["id"]] = service_blocks[types[0]]
 
@@ -265,7 +293,33 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
             area = green.intersection(contour_geometry).area
             put("green_area", area / 10000, "га", env.get("source"), area_m2=area)
             measures["green_area"] = metric_blocks.intersection(green).area / 10000
-        risk_state = RiskState(indicators=indicators, support=support, buildings=_legal_rows(buildings, contour_index),
+        legal = buildings
+        if zoning:
+            from .city_estimates import classify_zones, footprint, potential
+            zones = zoning[int(is_project)].to_crs(metric_crs)
+            zones = classify_zones(zones, zoning[2]) if not zones.empty else zones.assign(land_use=None)
+            legal = buildings.loc[buildings.block_id.isin(contour_index)].copy()
+            points = legal.to_crs(metric_crs).geometry.representative_point()
+            left_ids, right_ids = zones.sindex.query(points, predicate="intersects")
+            matches = pd.Series(zones.functional_zone.iloc[right_ids].values, index=legal.index.take(left_ids))
+            legal["functional_zone"] = matches.loc[~matches.index.duplicated(keep=False)]
+            legal["zone_class"] = legal.functional_zone.map(zoning[2])
+            occupied = pd.Series(contour_index.isin(legal.block_id), index=contour_index)
+            if aggregates_only:
+                occupied.loc[selected.index] = measures.footprint_area.loc[selected.index].gt(0)
+            _, built, free, areas = footprint(contour.to_crs(metric_crs), occupied)
+            areas.update(potential(zones, built, free))
+            for definition in indicator_definitions:
+                number = definition.get("number")
+                if number in areas:
+                    entry = areas[number]
+                    put(definition["id"], entry["value"], definition["unit"], entry["details"]["basis"],
+                        is_estimated=True)
+            if len(zoning) > 3 and zoning[3] is not None:
+                from .city_estimates import pressure
+                impact = pressure(contour_geometry, zones, zoning[3].to_crs(metric_crs))
+                put("indicator:14", impact["value"], "%", impact["details"]["basis"], is_estimated=True)
+        risk_state = RiskState(indicators=indicators, support=support, buildings=_legal_rows(legal, contour_index),
                                environment=env, finance=finance,
                                missing_building_blocks=set(selected.index) if aggregates_only else set())
         values.append((risk_state, measures, support_blocks, service_totals, reasons))

@@ -175,7 +175,7 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
     @app.get("/api/indicators", tags=["indicators"])
     def get_indicators() -> dict[str, Any]:
         try:
-            result = {"items": indicators.rows()}
+            result = indicators.publication()
             if not embedded:
                 derived = land.city_metrics(settings) + [indicators.resolve(d) for d in indicators.block_definitions()]
                 if derived:
@@ -235,13 +235,15 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
         if layer not in allowed:
             raise HTTPException(404, "Показатель не поддерживает этот слой.")
         try:
-            if definition["calculator"] == "city_extent":
-                result = datasets.block_statistics_layer(view["field"], bounds, zoom)
+            mapped = indicator_id in indicators.statistics.get("block_layers", {})
+            if definition["calculator"] == "city_extent" or mapped:
+                result = datasets.block_statistics_layer(view["field"], bounds, zoom,
+                                                         estimated=mapped and row["is_estimated"])
             elif definition["calculator"] == "service_provision_group":
                 sources = indicators.provision_sources(definition)
                 if not sources:
                     raise HTTPException(409, "Слой показателя пока недоступен.")
-                result = datasets.provision_layer(layer, sources, bounds, zoom, view["field"])
+                result = datasets.provision_layer(layer, sources, bounds, zoom, view["field"], definition.get("group_method"))
             else:
                 source = synthetic_datasets if row["is_synthetic"] else datasets
                 result = source.layer(layer, definition.get("service", ""), row["run_id"], bounds, zoom, value_field=view["field"])

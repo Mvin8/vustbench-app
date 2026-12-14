@@ -92,6 +92,7 @@ def support_profiles(model, group_ids, territory, blocks, index, reasons):
         service = definition.get("service")
         return {
             "id": identifier, "name": definition["name"], "operation": operation,
+            **({"service": service} if service else {}),
             "value": float(value) if pd.notna(value) else None,
             "coverage": float(result.coverage.at[row, identifier]),
             "unit": "б.р.", "weight": weight,

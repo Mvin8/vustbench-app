@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button, Collapse, Popover, Table, Tag, Typography } from 'antd';
-import type { Indicator } from './api';
+import type { Indicator, ServiceProvision } from './api';
 import { indicatorValue, provenanceLabel } from './metric';
 
 interface Group {
@@ -33,6 +33,40 @@ function groupedIndicators(items: Indicator[]) {
   return {root,keys:[...groups.keys()]};
 }
 
+function ServiceDetails({part}: {part: ServiceProvision}) {
+  return <div>
+    {part.reason || <>{part.within} из {part.demand} за {part.minutes} мин</>}
+    {part.weight != null && <> · вес {indicatorValue({value:part.weight,precision:3})}</>}
+    {!!part.estimated_count && <div>Восстановлена вместимость {part.estimated_count} из {part.count}</div>}
+    {!!part.excluded_count && <div>Исключено {part.excluded_count}. {part.exclusion_reason}</div>}
+  </div>;
+}
+
+function Basis({item}: {item: Indicator}) {
+  const {basis,method,links,period,origin} = item.details ?? {};
+  const components = item.details?.components?.filter(part => !part.hidden);
+  if (!basis && !components?.length) return null;
+  return <div>
+    {period && <div>{origin === 'model' ? 'Модель' : origin === 'derived' ? 'Расчёт по статистике' :
+      origin === 'approximation' ? 'Оценка по статистике' : 'Публикация'} · {period}</div>}
+    {basis && <Typography.Text type="secondary">{basis}</Typography.Text>}
+    {links?.map((link,i)=><div key={link}>
+      <a href={link} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+        Источник{links.length > 1 ? ' ' + (i+1) : ''}
+      </a>
+    </div>)}
+    {method === 'mean_available' && components?.map(part=><div key={part.service}>
+      {part.name} · {indicatorValue({value:part.value,precision:item.precision})}
+    </div>)}
+    {!!components?.length && <details onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+      <summary>Как рассчитано</summary>
+      {components.map(part=><div key={part.service}>
+        <strong>{part.name}</strong><ServiceDetails part={part}/>
+      </div>)}
+    </details>}
+  </div>;
+}
+
 export default function IndicatorPanel({items,selectedId,onSelect,mobile}: Props) {
   const {root,keys}=useMemo(() => groupedIndicators(items),[items]);
   const [collapsed,setCollapsed]=useState<string[]>([]);
@@ -46,6 +80,7 @@ export default function IndicatorPanel({items,selectedId,onSelect,mobile}: Props
         const reason = item.value === null && item.reason;
         return <>{name}{label && <><br /><Tag color="gold">{label}</Tag></>}
           {item.is_estimated && <Tag color="gold">Оценочное значение</Tag>}
+          <Basis item={item}/>
           {reason && <span onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
             {' '}<Popover trigger={['hover', 'click']} placement="top"
               styles={{root:{maxWidth:'min(320px, 90vw)', overflowWrap:'anywhere'}}}

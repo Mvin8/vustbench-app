@@ -334,3 +334,43 @@ def block_quantities(buildings, blocks, metric_crs, aggregates=None, compare=Fal
     if not inputs.empty:
         fsi.loc[inputs.index] = calculate_density_indicators(inputs.reset_index(drop=True))["fsi"].to_numpy()
     return measures.assign(site_area=areas, fsi=fsi)
+
+
+def replace_zones(original, selected, layer, rules):
+    """Replace all zoning in the selected blocks, preserving the outside fragments."""
+    if layer is None:
+        return original
+    features = collection(layer, "Функциональные зоны")
+    if layer.get("replacement") != "full" or (not features and layer.get("empty") is not True):
+        raise ValueError("Для зон нужна полная замена. Для очистки укажите empty=true.")
+    if features and layer.get("empty"):
+        raise ValueError("Явная очистка несовместима с непустым слоем.")
+    area = union_all(selected.to_crs(4326).geometry)
+    grouped = {}
+    seen = set()
+    for pos, feature in enumerate(features):
+        identifier, props = feature_parts(feature, pos, "Зона")
+        code = props.get("functional_zone")
+        if not isinstance(code, str) or code not in rules:
+            raise ValueError(f"Неизвестный код функциональной зоны {code}.")
+        if identifier is not None and identifier in seen:
+            raise ValueError(f"Повтор ID зоны {identifier}.")
+        seen.add(identifier)
+        part = geometry(feature.get("geometry"), "Зона", ("Polygon", "MultiPolygon")).intersection(area)
+        if part.area <= 0:
+            raise ValueError("Зона не пересекает выданные кварталы.")
+        grouped.setdefault(code, []).append(part)
+    replacements = []
+    filled = union_all([])
+    for code, pieces in grouped.items():
+        merged = union_all(pieces)
+        if merged.intersection(filled).area > 0:
+            raise ValueError("Конфликт кодов функциональных зон.")
+        filled = filled.union(merged)
+        replacements.append(dict(geometry=merged, functional_zone=code))
+    if features and area.difference(filled).area > area.area * 1e-10:
+        raise ValueError("Пропуск в покрытии кварталов зонами.")
+    before = original[["functional_zone", "geometry"]].to_crs(4326).copy()
+    before.geometry = before.geometry.difference(area)
+    result = pd.concat([before.loc[~before.geometry.is_empty], pd.DataFrame(replacements)], ignore_index=True)
+    return gpd.GeoDataFrame(result, geometry="geometry", crs=4326)

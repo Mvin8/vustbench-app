@@ -14,13 +14,33 @@ export interface IndicatorMap {
   available: boolean;
   layer: LayerName;
   overview_layer?: LayerName;
+  missing?: boolean;
+  capped?: boolean;
   overlays?: LayerName[];
   field: string;
   range: [number, number];
   colors: string[];
 }
 
+export interface ServiceProvision {
+  hidden?: boolean;
+  service: string;
+  name: string;
+  value: number | null;
+  minutes: number | null;
+  demand: number | null;
+  within: number | null;
+  weight?: number | null;
+  estimated_count: number | null;
+  count: number | null;
+  excluded_count: number;
+  exclusion_reason?: string | null;
+  reason: string | null;
+}
+
 export interface Indicator {
+  details?: {basis?: string; method?: string; components?: ServiceProvision[];
+    period?: string; origin?: string; links?: string[]};
   id: string;
   number: string;
   groups: { number: string; name: string }[];
@@ -49,6 +69,7 @@ export interface Indicator {
 export interface CityIndicators {
   items: Indicator[];
   derived?: Indicator[];
+  services?: ServiceProvision[];
 }
 
 export type LayerData = FeatureCollection<Geometry, Record<string, unknown>> & {
@@ -80,7 +101,7 @@ export interface ScenarioAssignment {
   contour: Geometry;
 }
 
-export type ScenarioFile = 'buildings' | 'aggregates' | 'services' | 'roads' | 'assessment';
+export type ScenarioFile = 'buildings' | 'aggregates' | 'services' | 'roads' | 'zones' | 'assessment';
 export type ScenarioFiles = Partial<Record<ScenarioFile, File>>;
 export type ComparedValue = number | string | boolean | null;
 
@@ -96,6 +117,7 @@ interface ScenarioComparison {
 }
 
 export interface ScenarioIndicator extends ScenarioComparison {
+  source?: Partial<Record<'baseline' | 'scenario', Indicator['details']>>;
   estimated?: Partial<Record<ScenarioState, boolean>>;
   number?: string;
   groups?: Indicator['groups'];
@@ -114,6 +136,9 @@ export interface RiskComponent extends ScenarioComparison {
   value?: number | null;
   baseline_value?: number | null;
   scenario_value?: number | null;
+  contribution?: number | null;
+  indicator_numbers?: string[];
+  violation_change?: 'persistent' | 'new' | 'resolved' | null;
   raw_value?: number | null;
   baseline_raw_value?: number | null;
   weight?: number | null;

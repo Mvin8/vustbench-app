@@ -167,3 +167,55 @@ def test_real_native_pipeline_distinguishes_normative_and_3t_allocation(tmp_path
     assert buildings.supplied_demands_within.sum() + buildings.supplied_demands_without.sum() == services.service_load.sum()
     assert (run_dir / "buildings.geojson").is_file()
     assert json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))["status"] == "completed"
+
+
+def test_pilot_hairdresser_excludes_only_known_defect(tmp_path):
+    import json
+    from vustbench_core.catalog import load_catalog
+    from vustbench_core.datasets import load_services
+
+    service = "hairdresser"
+    policy = "skip-empty-shop-tag-v1"
+    (tmp_path / "services").mkdir()
+    norm = dict(name=service, demand=5, accessibility=10, units=[{"capacity": x} for x in [2, 5, 5, 7]])
+    (tmp_path / "bn_service_types.json").write_text(json.dumps([norm]))
+    path = tmp_path / "services/hairdresser.geojson"
+    point = dict(type="Point", coordinates=[30, 60])
+    features = [dict(type="Feature", properties={"capacity": c}, geometry=g)
+                for c, g in [(0, point), ("shop=hairdresser", None), (None, point)]]
+    path.write_text(json.dumps(dict(type="FeatureCollection", features=features)))
+    assert not load_catalog(tmp_path)[0]["available"]
+    with pytest.raises(ValueError):
+        load_services(tmp_path, service)
+    item, = load_catalog(tmp_path, policies={service: policy})
+    assert (item["service_count"], item["excluded_count"], item["estimated_capacity_count"]) == (2, 1, 1)
+    frame = load_services(tmp_path, service, policy=policy)
+    assert list(frame.index) == ["s:hairdresser:0", "s:hairdresser:2"]
+    assert frame.capacity.tolist() == [0, 5]
+    assert frame.capacity_estimated.tolist() == [False, True]
+    assert frame.attrs["excluded_rows"] == [1]
+
+
+def test_equal_mean_after_service_demand_totals():
+    from vustbench_core.aggregation import mean_available, provision_ratios
+    ratios = provision_ratios([8 + 45, 9], [10 + 90, 10])
+    assert ratios.tolist() == [0.53, 0.9]
+    assert mean_available(ratios) == pytest.approx(0.715)
+    assert mean_available(provision_ratios([0, 4, 0], [10, 5, 0])) == 0.4
+    assert np.isnan(mean_available(provision_ratios([0, 0], [0, 0])))
+    assert mean_available(provision_ratios([1, 1], [3, 7])) == (1 / 3 + 1 / 7) / 2
+    with pytest.raises(ValueError):
+        provision_ratios([11], [10])
+
+
+def test_group_mean_by_aligned_id():
+    a = gpd.GeoDataFrame(dict(id=["a", "b", "c"], demand=[100, 10, 0],
+                              supplied_demands_within=[53, 0, 0]), geometry=[Point(0, 0)] * 3)
+    b = a.assign(demand=[10, 0, 0], supplied_demands_within=[9, 0, 0]).iloc[::-1]
+    result = combined_provision([a, b], "mean_available")
+    assert result.loc["a", "provision_value"] == pytest.approx(0.715)
+    assert result.loc["b", "provision_value"] == 0
+    assert pd.isna(result.loc["c", "provision_value"])
+    assert "demand" not in result
+    with pytest.raises(ValueError):
+        combined_provision([a, b.iloc[1:]], "mean_available")

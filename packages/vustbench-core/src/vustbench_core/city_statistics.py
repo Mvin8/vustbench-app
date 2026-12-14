@@ -95,6 +95,7 @@ def walk_accessibility(
     services: dict[str, gpd.GeoDataFrame],
     thresholds: dict[str, float],
     graph,
+    membership: pd.Series | None = None,
 ) -> dict[str, dict]:
     """Fraction of residents within walking time of any site. Capacity is irrelevant."""
     if graph.type not in (None, "walk") or graph.nodes_gdf.empty or graph.edges_gdf.empty:
@@ -123,4 +124,9 @@ def walk_accessibility(
                 "population": float(weights.sum()), "reachable_population": float(weights[np.isfinite(times[:, i])].sum()),
             },
         }
+        if membership is not None:
+            block = membership.reindex(inhabited.index)
+            population = inhabited.population_balanced
+            reached = population.where(times[:, i] <= limit, 0)
+            results[name]["blocks"] = reached.groupby(block).sum() / population.groupby(block).sum()
     return results

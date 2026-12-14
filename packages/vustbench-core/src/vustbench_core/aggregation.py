@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import geopandas as gpd
 import pandas as pd
 
@@ -30,10 +31,38 @@ def building_blocks(city: CityDataset, artifacts_dir: Path) -> pd.Series:
     return membership
 
 
-def combined_provision(frames: list[gpd.GeoDataFrame]) -> gpd.GeoDataFrame:
+def provision_ratios(within, demand):
+    """По одному коэффициенту на тип. Пропущенный спрос исключается до усреднения."""
+    supplied = np.asarray(within, dtype=float)
+    total = np.asarray(demand, dtype=float)
+    if (supplied.shape != total.shape or not np.isfinite(total).all() or not np.isfinite(supplied).all()
+            or (supplied < 0).any() or (supplied > total).any()):
+        raise ValueError("Некорректные суммы спроса")
+    return np.divide(supplied, total, out=np.full(total.shape, np.nan), where=total > 0)
+
+
+def mean_available(ratios):
+    counts = np.isfinite(ratios).sum(axis=0)
+    return np.divide(np.nansum(ratios, axis=0), counts, out=np.full(counts.shape, np.nan), where=counts > 0)
+
+
+def combined_provision(frames: list[gpd.GeoDataFrame], method=None) -> gpd.GeoDataFrame:
     """Combine service demand in the same spatial units before taking the ratio."""
     fields = ["demand", "supplied_demands_within", "demand_left"]
-    result = frames[0].set_index("id", drop=False)
+    result = frames[0].set_index("id", drop=False, verify_integrity=True)
+    if method == "mean_available":
+        ratios = []
+        for frame in frames:
+            aligned = frame.set_index("id", verify_integrity=True)
+            if set(aligned.index) != set(result.index):
+                raise ValueError("Service results use different spatial units")
+            aligned = aligned.reindex(result.index)
+            ratios.append(provision_ratios(aligned.supplied_demands_within, aligned.demand))
+        result = result.drop(columns=fields, errors="ignore")
+        result["provision_value"] = mean_available(ratios)
+        return result
+    if method is not None:
+        raise ValueError("Неизвестный метод агрегации")
     totals = result[fields].copy()
     for frame in frames[1:]:
         other = frame.set_index("id", verify_integrity=True)

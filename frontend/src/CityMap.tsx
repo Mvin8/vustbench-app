@@ -1,5 +1,5 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Flex, Space, Spin, Statistic, Tag, Typography } from 'antd';
+import { Alert, Badge, Button, Card, Flex, Space, Spin, Statistic, Tag, Typography } from 'antd';
 import { AimOutlined, CloseOutlined } from '@ant-design/icons';
 import * as maplibregl from 'maplibre-gl';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -7,7 +7,7 @@ import type { GeoJSONSource, Map as LibreMap } from 'maplibre-gl';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
 import type { City, Indicator, LayerData, LayerName, ScenarioMap } from './api';
 import { number } from './format';
-import { metricTitle, provenanceLabel } from './metric';
+import { criterionValue, metricTitle, provenanceLabel } from './metric';
 
 maplibregl.setWorkerUrl(mapWorkerUrl);
 const empty: LayerData = { type: 'FeatureCollection', features: [] };
@@ -32,7 +32,11 @@ function fitCity(map: LibreMap, city: City, maxZoom: number, duration = 0) {
 
 function metric(value: unknown, indicator?: Indicator): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || !indicator) return '—';
-  return `${new Intl.NumberFormat('ru-RU', {maximumFractionDigits: indicator.precision}).format(value * indicator.scale)} ${indicator.unit}`.trim();
+  const scaled = value * indicator.scale;
+  const formatted = scaled !== 0 && Math.abs(scaled) < 10 ** -indicator.precision
+    ? criterionValue(scaled, indicator.precision)
+    : new Intl.NumberFormat('ru-RU', {maximumFractionDigits: indicator.precision}).format(scaled);
+  return `${formatted} ${indicator.unit}`.trim();
 }
 
 export default function CityMap({ city, indicator, scenario }: Props) {
@@ -207,14 +211,21 @@ export default function CityMap({ city, indicator, scenario }: Props) {
       {indicator && view && <Card size="small">
         <Space orientation="vertical" size="small">
           <Typography.Text strong>{metricTitle(indicator)}</Typography.Text>
+          {indicator.details?.basis && <Typography.Text type="secondary">{indicator.details.basis}</Typography.Text>}
           {scenarioState && <Typography.Text type="secondary">{scenarioStates.find(item => item.value === scenarioState)?.label}</Typography.Text>}
           {(provenance || indicator.is_estimated) && <Space wrap>
             {provenance && <Tag color="gold">{provenance}</Tag>}
             {indicator.is_estimated && <Tag color="gold">Есть оценочные значения</Tag>}
           </Space>}
-          <Space wrap>{view.colors.map((color, index) => <Tag color={color} key={index}>
-            <Typography.Text>{metric(view.range[0] + (view.range[1] - view.range[0]) * index / (view.colors.length - 1), indicator)}</Typography.Text>
-          </Tag>)}{resultId && <Tag>Нет данных</Tag>}{loading && <Spin size="small" />}</Space>
+          <Space wrap>
+            {view.colors.map((color, index) => {
+              const value = view.range[0] + (view.range[1] - view.range[0]) * index / (view.colors.length - 1);
+              const prefix = view.capped && index === view.colors.length - 1 ? '≥ ' : '';
+              return <Badge key={index} color={color} text={prefix + metric(value, indicator)} />;
+            })}
+            {(resultId || view.missing) && <Badge color="#bfbfbf" text="Нет данных" />}
+            {loading && <Spin size="small" />}
+          </Space>
         </Space>
       </Card>}
       {baselineId && <Card size="small"><Space>Выбрано кварталов {blockIds?.length ?? 0}{loading && <Spin size="small" />}</Space></Card>}
@@ -234,7 +245,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
               value={metric(properties[view.field], indicator)} />
             {properties.is_estimated === true && <Tag color="gold">Оценочное значение</Tag>}
           </Flex>}
-        {resultId && selection.kind === 'blocks' && properties.id !== undefined &&
+        {selection.kind === 'blocks' && properties.id !== undefined &&
           <MapDetail label="Квартал" value={String(properties.id)} />}
         {view?.field !== 'population' && typeof properties.population === 'number' &&
           <MapDetail label="Население" value={number(properties.population)} />}

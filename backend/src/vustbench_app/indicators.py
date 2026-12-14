@@ -10,6 +10,7 @@ from typing import Any
 
 from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.datasets import fingerprint
+from vustbench_core.aggregation import mean_available, provision_ratios
 
 from .datasets import DatasetStore
 from .runs import RunStore
@@ -42,6 +43,7 @@ class IndicatorStore:
         self._versions: dict[str, str] = {}
         self._graph_signature = None
         self._graph_hash = None
+        self._file_versions = {}
 
     @cached_property
     def city_only(self) -> bool:
@@ -50,6 +52,16 @@ class IndicatorStore:
             return False
         path = self.settings.configuration("indicators.json")
         return path.is_file() and json.loads(path.read_text(encoding="utf-8-sig")).get("city_only") is True
+
+    @cached_property
+    def profile(self) -> dict:
+        if not self.city_only or (self.settings.data_dir.parent / "workspace.json").is_file():
+            return {}
+        path = self.settings.configuration("indicators.json")
+        profile = json.loads(path.read_text(encoding="utf-8-sig")).get("city_profile", {})
+        if profile and (profile.get("version") != "city-estimates-1" or profile.get("group_method") != "mean_available"):
+            raise ValueError("Неизвестный городской профиль")
+        return profile
 
     def definitions(self) -> list[dict[str, Any]]:
         path = self.settings.configuration("indicators.json")
@@ -69,6 +81,9 @@ class IndicatorStore:
                 if not SERVICE_NAME.fullmatch(item.get("service", "")):
                     raise ValueError(f"Invalid indicator service: {item['id']}")
             if item["calculator"] == "service_provision_group":
+                if self.profile:
+                    item["group_method"] = self.profile["group_method"]
+                    item["labels"] = self.profile.get("service_labels", {})
                 services = item.get("services")
                 if (not isinstance(services, list) or len(services) < 2
                         or not all(isinstance(name, str) and SERVICE_NAME.fullmatch(name) for name in services)
@@ -82,6 +97,10 @@ class IndicatorStore:
                 domain, colors = view.get("range", [0, 1]), view.get("colors", [])
                 if len(domain) != 2 or not all(math.isfinite(float(x)) for x in domain) or domain[0] >= domain[1] or len(colors) < 2:
                     raise ValueError("Indicator maps require an increasing range and at least two colors")
+            estimate = self.profile.get("estimates", {}).get(item["id"])
+            if estimate:
+                item.update(estimate, calculator="city_estimate")
+                item.pop("missing_method", None)
             if item.get("for_each") == "available_service_types":
                 for service in self.datasets.catalog():
                     if service.get("available") and service.get("service_count", 0) > 0:
@@ -94,6 +113,73 @@ class IndicatorStore:
         if len(ids) != len(set(ids)):
             raise ValueError("Indicator identifiers must be unique")
         return result
+
+    @cached_property
+    def city_catalog(self):
+        from vustbench_core.catalog import load_catalog
+
+        if not self.profile:
+            return {row["name"]: row for row in self.datasets.catalog()}
+        return {row["name"]: row for row in load_catalog(
+            self.settings.data_dir, policies=self.profile["service_policies"])}
+
+    def social_services(self) -> list[dict[str, Any]]:
+        path = self.settings.configuration("social_support.json")
+        if not path.is_file():
+            return []
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+        return [{"calculator": "service_provision", "service": n["service"], "name": n["name"]}
+                for n in config["nodes"] if n["operation"] == "service"]
+
+    def service_definitions(self):
+        if not self.profile:
+            return []
+        required = {name for d in [*self.definitions(), *self.social_services()] for name in provision_services(d)}
+        return [{"calculator": "service_provision", "service": p.stem,
+                 "name": self.city_catalog.get(p.stem, {}).get("name_ru", p.stem),
+                 "selection_policy": self.profile["service_policies"].get(p.stem)}
+                for p in sorted((self.settings.data_dir / "services").glob("*.geojson"))
+                if p.stem in required and SERVICE_NAME.fullmatch(p.stem)]
+
+    def _component(self, definition, run, runs):
+        name = definition["service"]
+        item = self.city_catalog.get(name, {})
+        reason = None
+        if not run:
+            if not item and (self.settings.data_dir / "services" / f"{name}.geojson").exists():
+                reason = "Нет местного норматива спроса и доступности."
+            elif item.get("error"):
+                reason = item["error"]
+            elif item.get("available") and item.get("service_count") == 0:
+                reason = "Пустой слой."
+            else:
+                _, reason = self._service_gap(definition, runs)
+        summary = run["summary"] if run else {}
+        demand, within = summary.get("total_demand"), summary.get("supplied_within")
+        value = None
+        if run:
+            if demand is None or within is None:
+                reason = "В запуске нет сумм спроса."
+            elif not demand:
+                reason = "Нет положительного спроса."
+            else:
+                value = float(provision_ratios(within, demand))
+        label = self.profile.get("service_labels", {}).get(name)
+        if label and reason:
+            reason = reason.replace(name, f"«{label}»")
+        return dict(service=name, name=label or item.get("name_ru") or (run or {}).get("service_name_ru") or name,
+                    value=value, demand=demand, within=within, minutes=item.get("accessibility"),
+                    fallback_capacity=item.get("fallback_capacity"), source=f"services/{name}.geojson",
+                    capacity_policy=item.get("capacity_estimation_policy"),
+                    estimated_count=summary.get("estimated_capacity_count", item.get("estimated_capacity_count")),
+                    count=summary.get("services_count", item.get("service_count")),
+                    excluded_count=item.get("excluded_count", 0), exclusion_reason=item.get("exclusion_reason"),
+                    policy=definition.get("selection_policy"), reason=reason,
+                    run_id=run["id"] if run else None)
+
+    def service_rows(self):
+        runs = self.runs.list()
+        return [self._component(d, self.latest(d, runs), runs) for d in self.service_definitions()]
 
     def _data_version(self, service: str) -> str:
         paths = [self.settings.data_dir / name for name in ("buildings.geojson", "blocks.geojson", "bn_service_types.json")]
@@ -138,6 +224,8 @@ class IndicatorStore:
         for run in runs if runs is not None else self.runs.list(service):
             if run.get("scenario") or run.get("status") != "completed" or run.get("service") != service or run.get("mode") != "walk":
                 continue
+            if run.get("selection_policy") != definition.get("selection_policy"):
+                continue
             run_graph = run.get("graph", {})
             if run.get("data_version") != expected or (graph and run_graph.get("sha256") != graph):
                 continue
@@ -165,8 +253,32 @@ class IndicatorStore:
             for field, spec in self.block_metrics.get("metrics", {}).items()
         ]
 
+    def _file_version(self, path):
+        if not path or not path.is_file():
+            return None
+        stat = path.stat()
+        key = (path, stat.st_mtime_ns, stat.st_size)
+        if key not in self._file_versions:
+            self._file_versions[key] = fingerprint([path])
+        return self._file_versions[key]
+
     def city_input_version(self, definition: dict) -> dict:
         version = {"method": "city-statistics-1", "city": self.datasets.city_metadata()["data_version"]}
+        if definition["calculator"] == "city_estimate":
+            from .city_estimates import transit_path
+            from vustbench_core.intermodal import METHOD
+
+            version.update(method=definition["method"], profile=self.profile["version"], files={})
+            for name in definition["inputs"]:
+                path = self.settings.data_dir / name
+                if name == "walk":
+                    path = self.settings.graph_path
+                elif name == "public_transport":
+                    path = transit_path(self.settings)
+                    version["network_method"] = METHOD
+                version["files"][name] = self._file_version(path)
+            if definition["method"] == "housing":
+                version["buildings"] = BLOCK_STATISTICS_VERSION
         if definition["calculator"] == "city_extent":
             version["method"] = BLOCK_STATISTICS_VERSION
         if definition["calculator"] == "walk_accessibility":
@@ -178,7 +290,7 @@ class IndicatorStore:
 
     def _service_gap(self, definition: dict, runs: list[dict] | None) -> tuple[str, str]:
         names = provision_services(definition) or [definition["service"]]
-        catalog = {row["name"]: row for row in self.datasets.catalog()}
+        catalog = self.city_catalog if definition.get("selection_policy") else {row["name"]: row for row in self.datasets.catalog()}
         layers = [s for s in names if not (self.settings.data_dir / "services" / f"{s}.geojson").is_file()]
         norms = [s for s in names if s not in catalog or catalog[s].get("error")]
         issues = []
@@ -205,7 +317,10 @@ class IndicatorStore:
             if self.synthetic is not None and not (self.settings.data_dir / "services" / f"{service}.geojson").is_file():
                 source = self.synthetic
             run = source.latest(spec, runs if source is self else synthetic_runs)
-            if run is None:
+            if definition.get("group_method") == "mean_available":
+                if not run or not run["summary"].get("total_demand") or run["summary"].get("supplied_within") is None:
+                    continue
+            elif run is None:
                 return []
             covered.append((source, run))
         return covered
@@ -215,7 +330,7 @@ class IndicatorStore:
         sources = self.provision_sources(definition, runs, synthetic_runs)
         run = sources[0][1] if len(sources) == 1 else None
         is_synthetic = any(source is self.synthetic for source, _ in sources)
-        is_test_method = calculator in {"service_provision_group", "city_extent", "walk_accessibility"}
+        is_test_method = calculator in {"city_estimate", "service_provision_group", "city_extent", "walk_accessibility"}
         status = "missing_method" if "missing_method" in definition or calculator == "unavailable" else "missing_input"
         reason = definition.get(status)
         source = definition.get("source")
@@ -229,8 +344,37 @@ class IndicatorStore:
         value = None
         details = None
         view = definition.get("map")
-        if run:
+        if definition.get("group_method") == "mean_available":
+            included = {r["service"]: r for _, r in sources}
+            parts = []
+            for name in services:
+                spec = {"calculator": "service_provision", "service": name}
+                match = included.get(name) or self.latest(spec, runs)
+                component = self._component(spec, match, runs)
+                component["weight"] = 1 / len(included) if name in included else None
+                if name in definition.get("hide_unavailable", ()) and name not in included:
+                    component["hidden"] = True
+                parts.append(component)
+            if included:
+                value = float(mean_available([p["value"] for p in parts if p["weight"]]))
+            visible = [p for p in parts if not p.get("hidden")]
+            missing = [p["name"] for p in visible if not p["weight"]]
+            label = (f"Среднее по типам ({len(included)} из {len(visible)})" if missing
+                     else f"Среднее по типам ({len(included)})")
+            if missing:
+                label += ". Нет данных по типам " + ", ".join(f"«{name}»" for name in missing)
+            details = dict(method="mean_available", components=parts, basis=label, is_estimated=True)
+        elif run:
             value = run.get("summary", {}).get(definition["result_field"])
+            if self.profile:
+                component = self._component(definition, run, runs)
+                if component["demand"] is not None:
+                    value = component["value"]
+                estimated = component["estimated_count"] or 0
+                basis = f"В пределах норматива {component['minutes']} мин"
+                if estimated:
+                    basis += f". Восстановлена вместимость {estimated} из {component['count']} объектов"
+                details = dict(method="provision", components=[component], basis=basis, is_estimated=bool(estimated))
         elif sources:
             summaries = [item["summary"] for _, item in sources]
             demand = sum(item["total_demand"] for item in summaries)
@@ -241,8 +385,10 @@ class IndicatorStore:
             item = next((row for row in self.datasets.catalog() if row["name"] == definition["service"]), {})
             if item.get("available"):
                 value = item.get(definition["result_field"])
-        elif calculator in {"city_extent", "walk_accessibility"}:
-            if calculator == "city_extent":
+        elif calculator in {"city_extent", "walk_accessibility", "city_estimate"}:
+            if calculator == "city_estimate":
+                source = ", ".join(["blocks.geojson", "buildings.geojson", *definition["inputs"]])
+            elif calculator == "city_extent":
                 source = "blocks.geojson"
                 if definition["result_field"] != "area_km2":
                     source += ", buildings.geojson"
@@ -282,9 +428,23 @@ class IndicatorStore:
         elif sources:
             reason = "Нет положительного спроса для расчёта обеспеченности."
         elif services or calculator == "service_count":
-            status, reason = self._service_gap(definition, runs)
+            gap = definition
+            if definition.get("group_method") == "mean_available" and definition.get("hide_unavailable"):
+                gap = {**definition, "services": [s for s in services if s not in definition["hide_unavailable"]]}
+            status, reason = self._service_gap(gap, runs)
         elif not reason:
             reason = "Методика не определена." if status == "missing_method" else "Нет обязательных данных."
+        if value is not None and self.profile:
+            details = details or {}
+            details.setdefault("method", definition.get("method", calculator))
+            details["method_version"] = self.profile["version"]
+            if calculator == "walk_accessibility":
+                details["basis"] = f"Пешком до {definition['service']}, норматив {details['threshold_minutes']:g} мин"
+            elif calculator == "city_extent":
+                details["basis"] = ("По объединению кварталов" if definition["result_field"] == "area_km2"
+                                    else "По зданиям, привязанным к кварталам")
+                if details.get("estimated_blocks"):
+                    details["basis"] += f". С восстановленными данными {details['estimated_blocks']} кварталов"
         return {
             "id": definition["id"], "number": definition.get("number", ""),
             "groups": definition.get("groups", []),
@@ -293,7 +453,7 @@ class IndicatorStore:
             "scale": float(definition.get("scale", 1)),
             "status": status, "reason": reason, "source": source,
             "is_synthetic": is_synthetic and value is not None,
-            "is_estimated": bool(value is not None and details and details.get("estimated_blocks")),
+            "is_estimated": bool(value is not None and details and (details.get("estimated_blocks") or details.get("is_estimated"))),
             "is_test_method": is_test_method and (value is not None or status == "partial"),
             "map": {**view, "available": status in {"ready", "partial"}} if view else None,
             "run_id": "+".join(item["id"] for _, item in sources) or None,
@@ -305,8 +465,58 @@ class IndicatorStore:
         synthetic_runs = self.synthetic.runs.list() if self.synthetic is not None else None
         return [self.resolve(item, runs, synthetic_runs) for item in self.definitions()]
 
+    def layer_version(self, definition, row):
+        if row["value"] is None:
+            return None
+        calculator = definition["calculator"]
+        if calculator in {"city_estimate", "walk_accessibility"}:
+            version = self.city_input_version(definition)
+        elif calculator == "service_count":
+            version = self._data_version(definition["service"])
+        elif (row.get("details") or {}).get("origin") == "model":
+            version = [row["details"], self._file_version(self.settings.data_dir / "supplemental/snapshot.json")]
+        else:
+            return None
+        revision = "block-layers-2"
+        identity = [revision, self.datasets.city_metadata()["data_version"], row["id"], version]
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+    def attach_layers(self, items, definitions):
+        layers = self.statistics.get("block_layers", {})
+        if not layers or not self.datasets.block_statistics_path().is_file():
+            return
+        for row in items:
+            key = row["id"]
+            layer = layers.get(key)
+            if layer and layer["version"] == self.layer_version(definitions[key], row):
+                row["map"] = dict(layer="blocks", field=key, available=True, colors=self.block_metrics["colors"],
+                                  range=[0, layer["upper"]], missing=layer["missing"],
+                                  capped=layer.get("capped", False), version=layer["version"])
+                row["details"] = {**row.get("details", {}), "mapped_blocks": layer["count"]}
+
+    def publication(self):
+        items = self.rows()
+        if not self.profile:
+            return {"items": items}
+        from .supplemental import supplement
+        supplemental = supplement(self, items)
+        self.attach_layers(items, {d["id"]: d for d in self.definitions()})
+        services = self.service_rows()
+        return dict(items=items, services=services, profile=self.profile["version"], supplemental=supplemental,
+                    coverage={"indicators": len(items), "available": sum(r["value"] is not None for r in items),
+                              "estimated": sum(r["is_estimated"] for r in items),
+                              "missing": sum(r["value"] is None for r in items), "services": len(services),
+                              "services_available": sum(r["value"] is not None for r in services)})
+
     def selected(self, identifier: str) -> tuple[dict[str, Any], dict[str, Any]]:
         definition = next((item for item in self.definitions() + self.block_definitions() if item["id"] == identifier), None)
         if definition is None:
             raise KeyError(identifier)
-        return definition, self.resolve(definition)
+        row = self.resolve(definition)
+        if self.profile and identifier in self.statistics.get("block_layers", {}):
+            if definition["calculator"] == "supplement_statistic":
+                from .supplemental import supplement
+                network = [self.resolve(d) for d in self.definitions() if d.get("method") == "connectivity"]
+                supplement(self, [row, *network])
+            self.attach_layers([row], {identifier: definition})
+        return definition, row

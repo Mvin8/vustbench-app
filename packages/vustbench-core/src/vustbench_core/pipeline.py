@@ -189,6 +189,7 @@ def run_baseline(
     graph_path: Path | None = None,
     osm_id: int | None = None,
     export_geojson: bool = True,
+    selection_policy: str | None = None,
 ) -> dict[str, Any]:
     """Calculate a real baseline; a missing graph triggers IduEdu download.
 
@@ -209,7 +210,7 @@ def run_baseline(
     _report(progress, "loading", "Чтение исходных зданий, кварталов и каталога сервисов")
     city = load_city(data_dir)
     norm = catalog_service(data_dir, service_name)
-    services = load_services(data_dir, service_name)
+    services = load_services(data_dir, service_name, policy=selection_policy)
     buildings = city.buildings.copy()
     buildings["demand"] = allocate_demand(buildings.population_balanced, norm["demand"])
     active_buildings = buildings.loc[buildings.demand > 0].copy()
@@ -277,6 +278,8 @@ def run_baseline(
         "id": identifier,
         "status": "completed",
         "service": service_name,
+        "selection_policy": selection_policy,
+        "excluded_rows": services.attrs.get("excluded_rows", []),
         "service_name_ru": norm.get("name_ru", service_name),
         "mode": mode,
         "created_at": datetime.now(timezone.utc).isoformat(),

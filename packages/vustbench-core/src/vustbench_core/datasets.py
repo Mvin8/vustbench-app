@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from shapely import make_valid
 
-from .catalog import CAPACITY_POLICY, catalog_service, fallback_capacity, normalize_capacity, service_path
+from .catalog import CAPACITY_POLICY, catalog_service, excluded_rows, fallback_capacity, normalize_capacity, service_path
 
 
 @dataclass
@@ -34,7 +34,7 @@ def fingerprint(paths: list[Path]) -> str:
     return digest.hexdigest()
 
 
-def read_geometry(path: Path, prefix: str) -> gpd.GeoDataFrame:
+def read_geometry(path: Path, prefix: str, *, exclude=()) -> gpd.GeoDataFrame:
     """Preserve one source row per object, including coincident geometries.
 
     Invalid geometries are repaired with GEOS make_valid without changing row
@@ -44,6 +44,10 @@ def read_geometry(path: Path, prefix: str) -> gpd.GeoDataFrame:
     if frame.empty:
         raise ValueError(f"Input layer is empty: {path.name}")
     frame.index = pd.Index([f"{prefix}:{row}" for row in range(len(frame))], name="feature_id")
+    if exclude:
+        frame = frame.drop(index=[f"{prefix}:{row}" for row in exclude])
+        if frame.empty:
+            raise ValueError("Нет пригодных объектов")
     frame["id"] = frame.index
     if frame.crs is None:
         # GeoJSON RFC 7946 uses CRS84 when an explicit CRS is absent.
@@ -94,10 +98,16 @@ def load_city(data_dir: Path) -> CityDataset:
     return CityDataset(buildings, blocks, bounds, metadata)
 
 
-def load_services(data_dir: Path, service_name: str) -> gpd.GeoDataFrame:
+def load_services(data_dir: Path, service_name: str, *, policy: str | None = None) -> gpd.GeoDataFrame:
     item = catalog_service(data_dir, service_name)
     fallback = fallback_capacity(item)
-    frame = read_geometry(service_path(data_dir, service_name), f"s:{service_name}")
+    path = service_path(data_dir, service_name)
+    excluded = []
+    if policy:
+        with path.open(encoding="utf-8-sig") as file:
+            excluded = excluded_rows(json.load(file)["features"], service_name, policy)
+    frame = read_geometry(path, f"s:{service_name}", exclude=excluded)
+    frame.attrs["excluded_rows"] = excluded
     original = frame.get("capacity", pd.Series(None, index=frame.index, dtype=object))
     normalized = [
         normalize_capacity(value, fallback, identity=str(identity))

@@ -1,7 +1,20 @@
 {
-  "version": "scenario-risk-1",
+  "version": "scenario-risk-2",
+  "disabled": ["goals"],
+  "lineage": {
+    "version": "indicator-links-1",
+    "contour": "indicator:1",
+    "demand": "indicator:16",
+    "service_operation": "service",
+    "external": {
+      "environment": ["natural_areas", "additional_damage", "damage_reference"],
+      "transport": ["control_pairs", "networks", "transfers"],
+      "legal": ["rules", "buildings"],
+      "investment": ["finance"]
+    }
+  },
   "pilot": true,
-  "source": "OpenSpec scenario-risk-mvp, предварительная методика v1",
+  "source": "OpenSpec expand-city-indicator-coverage, пилотная методика v2",
   "unit": "б.р.",
   "scale": [0, 1],
   "direction": "higher_is_worse",

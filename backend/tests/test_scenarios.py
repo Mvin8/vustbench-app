@@ -61,7 +61,7 @@ def test_risk_profile_available_without_territory_or_run(tmp_path):
         assert row == {
             "id": row["id"], "name": profile["groups"][row["id"]]["name"],
             "unit": profile["unit"], "scale": profile["scale"],
-            "value": None, "status": "missing", "components": [],
+            "value": None, "status": "disabled" if row["id"] == "goals" else "missing", "components": [],
         }
 
 
@@ -99,7 +99,9 @@ def test_full_synthetic_result_and_export(client):
     assert response.status_code == 201, response.text
     result = response.json()
     groups = result["criteria"]
-    assert [entry["value"] for entry in groups] == pytest.approx([.5, .2, .2, .1, 1, .15], abs=1e-6)
+    assert groups[0]["status"] == "disabled" and groups[0]["components"] == []
+    assert all(groups[0][key] is None for key in ("baseline", "scenario", "value", "delta"))
+    assert [entry["value"] for entry in groups[1:]] == pytest.approx([.2, .2, .1, 1, .15], abs=1e-6)
     assert all(entry["is_synthetic"] for entry in groups)
     assert len(result["input_hashes"]) == 5
     assert result["method_version"] and result["network_version"]
@@ -111,6 +113,20 @@ def test_full_synthetic_result_and_export(client):
     run = result["id"]
     exported = client.get(f"/api/scenarios/{run}?download=true")
     assert result == exported.json()
+    trace = result["lineage"]
+    assert trace["active"] == 5 and trace["missing"] == 0
+    assert len(trace["indicators"]) == 114 and "goals" not in trace["criteria"]
+    assert trace["indicators"]["indicator:36"]["context_reason"]
+    assert trace["indicators"]["indicator:67"]["number"] == trace["indicators"]["indicator:66"]["number"]
+    for group in groups[1:]:
+        assert group["indicator_links"] == trace["criteria"][group["id"]]
+        for link in group["indicator_links"]:
+            assert any(r["criterion"] == group["id"] and r["path"] == link["path"]
+                       for r in trace["indicators"][link["indicator"]]["dependencies"])
+        if group["aggregation"] == "weighted_mean":
+            assert sum(p["contribution"] for p in group["components"]) == pytest.approx(group["value"])
+    assert trace["external"]["service:library"]["scenario"] == result["service_totals"]["scenario"]["library"]
+    assert groups[1]["max_groups"]
     assert exported.headers["Content-Disposition"].startswith("attachment;")
     for state, expected in (("baseline", .3), ("scenario", .6), ("delta", .3)):
         layer = client.get(f"/api/scenarios/{run}/layers/blocks", params={"metric": "fsi", "state": state}).json()
@@ -179,3 +195,68 @@ def test_demo_requires_fixed_source_quarters(client):
     source.unlink()
     assert client.get("/api/scenario-baselines").json()["items"] == []
     assert client.get("/api/scenario-baselines/demo/example/buildings").status_code == 404
+
+
+def test_zones_only_and_combined(client):
+    from vustbench_core.scenario_calculation import calculate_scenario
+    from vustbench_core.scenario import replace_zones
+
+    store = client.app.state.scenarios
+    demo = store.baseline("demo")
+    city, passport, support, norms, services, files = demo.demo()
+    blocks = city.blocks
+    selected = blocks.iloc[:1]
+    zones = blocks[["geometry"]].assign(functional_zone="r")
+    rules = {"r": "RESIDENTIAL", "i": "INDUSTRIAL"}
+    layer = json.loads(selected[["geometry"]].assign(functional_zone="i").to_json())
+    layer["replacement"] = "full"
+    revised = replace_zones(zones, selected, layer, rules)
+    definitions = json.loads((CONFIG / "indicators.json").read_text(encoding="utf-8-sig"))["indicators"]
+    for inputs in [{"zones": layer}, {"zones": layer, "buildings": files["buildings"]}]:
+        result = calculate_scenario(city, selected, blocks, passport, store.profile_definition(), support, norms,
+                                    services, demo.graphs(), inputs, definitions, is_synthetic=True,
+                                    zoning=(zones, revised, rules))
+        before, after = result["records"]
+        assert before.indicators["indicator:4"]["value"] > after.indicators["indicator:4"]["value"]
+        assert before.indicators["indicator:6"]["value"] == after.indicators["indicator:6"]["value"]
+        if "buildings" not in inputs:
+            assert before.indicators["population"]["value"] == after.indicators["population"]["value"]
+            assert result["service_totals"][0] == result["service_totals"][1]
+
+
+def test_assignment_snapshot_and_old_result(client, monkeypatch):
+    from vustbench_app.scenario_routes import Baseline
+    original = Baseline.profile_inputs
+    variation = {}
+
+    def modified(self, support):
+        passport, model, norms = original(self, support)
+        return {**passport, **variation}, model, norms
+
+    monkeypatch.setattr(Baseline, "profile_inputs", modified)
+    settings = client.app.state.scenarios.settings
+    file = settings.configuration("scenario_risk.json")
+    current = json.loads(file.read_text())
+    legacy = dict(current, version="scenario-risk-1")
+    del legacy["lineage"], legacy["disabled"]
+    file.write_text(json.dumps(legacy))
+    old = assign(client)
+    files = load_files(client, "buildings", "roads", "services", "assessment")
+    previous = submit(client, old, files).json()
+    assert previous["criteria"][0]["value"] == pytest.approx(.5)
+    file.write_text(json.dumps(current))
+    first = assign(client)
+    result = submit(client, first, files).json()
+    variation["horizon"] = 2
+    second = assign(client)
+    assert first["id"] != second["id"]
+    variation["rules"] = [{**r, "version":"revision2"} for r in second["passport"]["rules"]]
+    third = assign(client)
+    assert second["id"] != third["id"]
+    path = settings.configuration("indicators.json")
+    catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+    catalog["calculations"]["indicator:111"]["services"].pop()
+    path.write_text(json.dumps(catalog))
+    assert assign(client)["id"] != third["id"]
+    for snapshot in (result, previous):
+        assert client.get(f"/api/scenarios/{snapshot['id']}").json() == snapshot

@@ -85,7 +85,16 @@ def normalize_capacity(value: Any, fallback: int, *, identity: str) -> tuple[int
     return int(number), False
 
 
-def load_catalog(data_dir: Path) -> list[dict[str, Any]]:
+def excluded_rows(features: list, service: str, policy: str | None) -> list[int]:
+    if policy is None:
+        return []
+    if (service, policy) != ("hairdresser", "skip-empty-shop-tag-v1"):
+        raise ValueError(f"Неизвестная политика отбора для {service}")
+    return [i for i, f in enumerate(features) if f.get("geometry") is None
+            and (f.get("properties") or {}).get("capacity") == "shop=hairdresser"]
+
+
+def load_catalog(data_dir: Path, *, policies: dict | None = None) -> list[dict[str, Any]]:
     """Catalog DTOs, including input readiness and capacity provenance.
 
     File inspection is deliberately independent of GeoPandas, so the API can
@@ -110,8 +119,16 @@ def load_catalog(data_dir: Path) -> list[dict[str, Any]]:
             if path.is_file():
                 with path.open(encoding="utf-8-sig") as source:
                     features = json.load(source)["features"]
-                item["service_count"] = item["source_count"] = len(features)
+                policy = (policies or {}).get(item["name"])
+                excluded = excluded_rows(features, item["name"], policy)
+                item.update(source_count=len(features), service_count=len(features) - len(excluded),
+                            excluded_count=len(excluded), excluded_rows=excluded,
+                            exclusion_reason="Нет геометрии, вместо вместимости указан тег магазина" if excluded else None)
+                if policy and not item["service_count"]:
+                    raise ValueError("Нет пригодных объектов")
                 for row, feature in enumerate(features):
+                    if row in excluded:
+                        continue
                     capacity, estimated = normalize_capacity(
                         (feature.get("properties") or {}).get("capacity"),
                         fallback,

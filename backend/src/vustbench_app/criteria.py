@@ -39,12 +39,7 @@ class CriteriaStore:
         self._population = pd.Series(dtype=float)
 
     def service_definitions(self) -> list[dict[str, Any]]:
-        path = self.settings.configuration("social_support.json")
-        if not path.is_file():
-            return []
-        config = json.loads(path.read_text(encoding="utf-8-sig"))
-        return [{"calculator": "service_provision", "service": n["service"], "name": n["name"]}
-                for n in config["nodes"] if n["operation"] == "service"]
+        return self.indicators.social_services()
 
     def _ensure(self):
         path = self.settings.configuration("social_support.json")

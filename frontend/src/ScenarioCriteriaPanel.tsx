@@ -71,6 +71,8 @@ function Details({item}: {item: RiskComponent}) {
     ['Агрегация', item.aggregation === 'max' ? 'Максимум' : item.aggregation], ['Редакция', item.version],
     ['Исходная проверка', item.baseline_check], ['Проектная проверка', item.scenario_check],
     ['Исходное отклонение до отсечения', item.baseline_raw_value], ['Проектное отклонение до отсечения', item.raw_value],
+    ['Вклад в оценку', item.contribution], ['Номер показателя', item.indicator_numbers?.join(', ')],
+    ['Нарушение', item.violation_change && {new:'Новое', persistent:'Сохранилось', resolved:'Устранено'}[item.violation_change]],
     ['Источник', item.source], ['Источники показателей', item.input_sources],
     ...Object.entries(item.cash_flows ?? {}).map(([key, value]) => [`Потоки · ${labels[key]}`, value]),
     ...Object.entries(item.counts ?? {}).map(([key, value]) => [`Проверки · ${labels[key]}`, value]),
@@ -186,7 +188,7 @@ export default function ScenarioCriteriaPanel({result, criteria, derived = [], s
           {item.weight != null && <Typography.Text type="secondary">Вес {weightValue(item.weight)}</Typography.Text>}
           {!result?.is_synthetic && item.is_synthetic && <Tag color="gold">{syntheticInputsLabel}</Tag>}
           {legalLabel(item) && <Tag color={item.value === 1 ? 'red' : undefined}>{legalLabel(item)}</Tag>}
-          {!current && state !== 'scenario' && <Typography.Text type="secondary">
+          {item.status !== 'disabled' && !current && state !== 'scenario' && <Typography.Text type="secondary">
             {scenarioStates.find(option => option.value === state)?.label} {display(state === 'baseline' ? item.baseline_value : item.delta)}
           </Typography.Text>}
         </Space>
@@ -195,7 +197,7 @@ export default function ScenarioCriteriaPanel({result, criteria, derived = [], s
           aria-label={`${item.name} ${formatScore(item)}`} />}
         {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
         {current && <Comparison item={item} />}
-        {(result || derived.some(row => row.criterion_id === item.id)) && <Space wrap>
+        {item.value != null && item.status !== 'disabled' && (result || derived.some(row => row.criterion_id === item.id)) && <Space wrap>
           {layerButton(item)}
           <Button size="small" icon={<ArrowRightOutlined />} disabled={!!current && !item.components?.length && !item.normalization && !item.source}
             onClick={() => navigate([...path, item.id])}>Подробнее</Button>
