@@ -21,6 +21,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Installed by scripts/install_urbanomy.py against the pinned BlocksNet revision.
+land = ["urbanomy==0.0.1", "catboost==1.2.8", "libpysal==4.15.1"]
 test = ["pytest>=8,<10"]
 
 [tool.hatch.metadata]

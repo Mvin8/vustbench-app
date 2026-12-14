@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from fastapi import FastAPI, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__
+from . import __version__, land
 from .datasets import DatasetStore
 from .criteria import CriteriaStore
 from .indicators import IndicatorStore
@@ -175,7 +175,12 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
     @app.get("/api/indicators", tags=["indicators"])
     def get_indicators() -> dict[str, Any]:
         try:
-            return {"items": indicators.rows()}
+            result = {"items": indicators.rows()}
+            if not embedded:
+                derived = land.city_metrics(settings) + [indicators.resolve(d) for d in indicators.block_definitions()]
+                if derived:
+                    result["derived"] = derived
+            return result
         except (OSError, ValueError, KeyError) as error:
             raise HTTPException(503, "Не удалось загрузить показатели.") from error
 
@@ -211,6 +216,13 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
     ) -> dict[str, Any]:
         bounds = parse_bbox(bbox)
         try:
+            if not embedded and indicator_id in ("land_value", "land_value_per_sqm"):
+                if layer != "blocks":
+                    raise HTTPException(404, "Стоимость земли доступна только по кварталам.")
+                try:
+                    return land.city_layer(settings, datasets, indicator_id, bounds, zoom)
+                except (ValueError, ImportError) as error:
+                    raise HTTPException(409, "Прогноз стоимости земли недоступен.") from error
             definition, row = indicators.selected(indicator_id)
         except KeyError as error:
             raise HTTPException(404, "Показатель не найден.") from error
@@ -223,7 +235,9 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
         if layer not in allowed:
             raise HTTPException(404, "Показатель не поддерживает этот слой.")
         try:
-            if definition["calculator"] == "service_provision_group":
+            if definition["calculator"] == "city_extent":
+                result = datasets.block_statistics_layer(view["field"], bounds, zoom)
+            elif definition["calculator"] == "service_provision_group":
                 sources = indicators.provision_sources(definition)
                 if not sources:
                     raise HTTPException(409, "Слой показателя пока недоступен.")

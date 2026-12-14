@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Breadcrumb, Button, Card, Collapse, Descriptions, Empty, Progress, Segmented, Space, Tag, Typography } from 'antd';
 import { ArrowLeftOutlined, ArrowRightOutlined, DownloadOutlined, EyeOutlined } from '@ant-design/icons';
 import { scenarioDownload, scenarioStates } from './api';
-import type { RiskComponent, RiskGroup, ScenarioResult, ScenarioState } from './api';
-import { criterionValue, syntheticInputsLabel, weightValue } from './metric';
+import type { Indicator, RiskComponent, RiskGroup, ScenarioResult, ScenarioState } from './api';
+import { criterionValue, indicatorValue, syntheticInputsLabel, weightValue } from './metric';
 import { number } from './format';
 import SupportProfile from './SupportProfile';
 
@@ -28,6 +28,7 @@ const terms: Record<string, string> = {
 interface Props {
   result?: ScenarioResult;
   criteria: RiskGroup[];
+  derived?: Indicator[];
   state: ScenarioState;
   onState: (state: ScenarioState) => void;
   layerId?: string;
@@ -49,12 +50,19 @@ function Comparison({item}: {item: RiskComponent}) {
   const baseline = item.baseline !== undefined ? item.baseline : item.baseline_value;
   const scenario = item.scenario !== undefined ? item.scenario : item.scenario_value;
   if (baseline === undefined && scenario === undefined && item.delta === undefined) return null;
-  return <Descriptions size="small" column={{xs: 1, sm: 3}} items={scenarioStates.map(({value, label}) => {
+  const change = item.change_pct;
+  const items = scenarioStates.map(({value, label}) => {
     const raw = value === 'baseline' ? baseline : value === 'scenario' ? scenario : item.delta;
     const unit = typeof raw === 'number' && item.unit ? ` ${item.unit}` : '';
     const sign = value === 'delta' && typeof raw === 'number' && raw > 0 ? '+' : '';
-    return {key: value, label, children: `${sign}${display(raw)}${unit}`};
-  })} />;
+    const amount = change === undefined ? display(raw) : number(raw, 2);
+    return {key: String(value), label, children: `${sign}${amount}${unit}`};
+  });
+  if (change !== undefined) {
+    const percent = change === null ? '—' : `${change > 0 ? '+' : ''}${criterionValue(change, 2)} %`;
+    items.push({key: 'change_pct', label: 'Относительное изменение', children: percent});
+  }
+  return <Descriptions size="small" column={change === undefined ? {xs: 1, sm: 3} : 1} items={items} />;
 }
 
 function Details({item}: {item: RiskComponent}) {
@@ -99,7 +107,7 @@ function PopulationAccess({comparison}: {comparison: NonNullable<RiskComponent['
   </Card>;
 }
 
-export default function ScenarioCriteriaPanel({result, criteria, state, onState, layerId, onLayer, onNavigate}: Props) {
+export default function ScenarioCriteriaPanel({result, criteria, derived = [], state, onState, layerId, onLayer, onNavigate}: Props) {
   const [path, setPath] = useState<string[]>([]);
   const navigated: RiskComponent[] = [];
   let entries: RiskComponent[] = criteria;
@@ -111,7 +119,9 @@ export default function ScenarioCriteriaPanel({result, criteria, state, onState,
   }
   const current = navigated.at(-1);
   const navigate = (next: string[]) => {setPath(next); onNavigate();};
-  const layer = (item: RiskComponent) => item.layer_id ?? result?.layers.find(candidate => candidate.id === item.id)?.id;
+  const layer = (item: RiskComponent) => result
+    ? item.layer_id ?? result.layers.find(candidate => candidate.id === item.id)?.id
+    : derived.find(row => row.criterion_id === item.id && row.map?.available)?.id;
   const layerButton = (item: RiskComponent) => {
     const id = layer(item);
     return <Button size="small" icon={<EyeOutlined />} disabled={!id} type={id && id === layerId ? 'primary' : 'default'}
@@ -158,11 +168,21 @@ export default function ScenarioCriteriaPanel({result, criteria, state, onState,
       }))} stateLabel={scenarioStates.find(item => item.value === profileState)?.label} />}
       {current.comparison && <PopulationAccess comparison={current.comparison} />}
     </>}
+    {current && derived.filter(item => item.criterion_id === current.id).map(item =>
+      <Card key={item.id} size="small" title={item.name} className="scenario-criterion-card">
+        <Space wrap>
+          <Typography.Text strong>{indicatorValue(item)} {item.value !== null && item.unit}</Typography.Text>
+          {item.value === null && item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
+          <Button size="small" icon={<EyeOutlined />} disabled={!item.map?.available}
+            type={item.id === layerId ? 'primary' : 'default'} onClick={() => onLayer(item.id)}>Показать слой</Button>
+        </Space>
+      </Card>)}
     {entries.map(item => <Card key={item.id} size="small" className="scenario-criterion-card"
       title={<Typography.Text strong className="criterion-title">{item.name}</Typography.Text>}>
       <Space orientation="vertical" className="full-width" size="small">
         <Space wrap>
-          <Typography.Text strong>{formatScore(item)} {current && item.raw_value === undefined ? item.unit : ''}</Typography.Text>
+          <Typography.Text strong>{item.change_pct !== undefined && 'Риск '}{formatScore(item)}
+            {current && item.raw_value === undefined && item.change_pct === undefined && item.unit ? ` ${item.unit}` : ''}</Typography.Text>
           {item.weight != null && <Typography.Text type="secondary">Вес {weightValue(item.weight)}</Typography.Text>}
           {!result?.is_synthetic && item.is_synthetic && <Tag color="gold">{syntheticInputsLabel}</Tag>}
           {legalLabel(item) && <Tag color={item.value === 1 ? 'red' : undefined}>{legalLabel(item)}</Tag>}
@@ -175,7 +195,7 @@ export default function ScenarioCriteriaPanel({result, criteria, state, onState,
           aria-label={`${item.name} ${formatScore(item)}`} />}
         {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
         {current && <Comparison item={item} />}
-        {result && <Space wrap>
+        {(result || derived.some(row => row.criterion_id === item.id)) && <Space wrap>
           {layerButton(item)}
           <Button size="small" icon={<ArrowRightOutlined />} disabled={!!current && !item.components?.length && !item.normalization && !item.source}
             onClick={() => navigate([...path, item.id])}>Подробнее</Button>

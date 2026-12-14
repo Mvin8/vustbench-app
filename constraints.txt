@@ -45,3 +45,6 @@ tzdata==2026.6
 urllib3==2.8.0
 uvicorn==0.54.0
 win32_setctime==1.2.1
+
+catboost==1.2.8
+libpysal==4.15.1

@@ -20,15 +20,17 @@ from shapely import union_all
 from shapely.geometry import mapping
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
-from vustbench_core.catalog import read_catalog, validate_norms
-from vustbench_core.datasets import fingerprint, load_city, load_services, read_geometry
-from vustbench_core.scenario import SCENARIO_INPUT_VERSION, as_frame
+from vustbench_core.catalog import read_catalog
+from vustbench_core.datasets import fingerprint, load_city, read_geometry
+from vustbench_core.risk import spb_profile, SPB_VERSION
+from vustbench_core.scenario import SCENARIO_INPUT_VERSION
 from vustbench_core.scenario_calculation import calculate_scenario, validate_assignment
 from vustbench_core.scenario_network import NETWORK_VERSION
 
-from . import scenario_demo
+from . import scenario_demo, land
 from .datasets import DatasetStore
-from .indicators import IndicatorStore
+from .indicators import IndicatorStore, provision_services
+from .scenario_baseline import cached_provision, load_baseline_services
 from .runs import RunStore
 from .settings import Settings
 from .workspaces import MAX_UPLOAD_BYTES, Workspaces, _json, _save
@@ -120,7 +122,10 @@ class Baseline:
         )}
         inputs.update({f"services/{path.name}": path for path in (source / "services").glob("*.geojson")})
         inputs.update({f"graph:{mode}": path for mode, path in self.graph_paths().items()})
-        return {name: _file_digest(_file_signature(path)) for name, path in sorted(inputs.items()) if path.is_file()}
+        hashes = {name: _file_digest(_file_signature(path)) for name, path in sorted(inputs.items()) if path.is_file()}
+        if self.identifier == "city":
+            hashes.update({f"land:{k}": value for k, value in land.scenario_inputs(self.settings, self.blocks()).items()})
+        return hashes
 
     def graph_paths(self):
         data = self.settings.data_dir
@@ -132,23 +137,6 @@ class Baseline:
             signature = _file_signature(self.settings.data_dir / "blocks.geojson")
             return {mode: _demo_graph(signature, mode) for mode in ("walk", "car")}
         return {mode: _graph_snapshot(_file_signature(path)) for mode, path in self.graph_paths().items() if path.is_file()}
-
-    def services(self, norms, requested):
-        if self.synthetic:
-            return self.demo()[4]
-        result = {}
-        for kind in sorted(set(norms) & requested):
-            path = self.settings.data_dir / "services" / f"{kind}.geojson"
-            if path.is_file():
-                try:
-                    validate_norms(norms[kind])
-                except ValueError:
-                    continue
-                if _json(path).get("features") == []:
-                    result[kind] = as_frame([], ["capacity", "service_type", "building_id"])
-                else:
-                    result[kind] = load_services(self.settings.data_dir, kind)
-        return result
 
     def profile_inputs(self, default_support):
         if self.synthetic:
@@ -163,6 +151,11 @@ class Baseline:
             raise ValueError("Паспорт сценария должен быть объектом JSON.")
         norms = {row["name"]: row for row in read_catalog(source)} if (source / "bn_service_types.json").is_file() else {}
         passport.setdefault("social_groups", [row["id"] for row in support["nodes"] if row["operation"] == "k_sd"])
+        if self.identifier == "city" and "service_types" not in passport:
+            definitions = IndicatorStore(self.settings, None, None).definitions()
+            used = {name for row in definitions for name in provision_services(row)}
+            used.update(node["service"] for node in support["nodes"] if node["operation"] == "service")
+            passport["service_types"] = sorted(used.intersection(norms))
         passport.setdefault("service_types", list(norms))
         raw_assessment = source / "assessment.json"
         if raw_assessment.is_file() and "baseline_assessment" not in passport:
@@ -215,6 +208,9 @@ def _statistics(result, blocks, definitions, profile):
     definitions = {row["id"]: row for row in definitions}
     population = next((row for row in definitions.values() if row.get("result_field") == "population"), {})
     definitions["population"] = population
+    for field in ("floor_area", "fsi"):
+        if f"blocks:{field}" in definitions:
+            definitions[field] = definitions[f"blocks:{field}"]
     names = {"population": "Численность населения", "floor_area": "Поэтажная площадь",
              "fsi": "Коэффициент интенсивности застройки (FSI)", "green_area": "Площадь природных территорий"}
     block_columns = {"floor_area": "build_floor_area"}
@@ -332,6 +328,8 @@ class ScenarioStore:
         default_support = _json(self.settings.configuration("social_support.json"))
         passport, support, norms = base.profile_inputs(default_support)
         profile = self.profile_definition()
+        if baseline_id == "city" and "land:config" in signatures:
+            profile = spb_profile(profile)
         ids = passport.get("contour_block_ids")
         if ids is None:
             rows = blocks.sindex.query(union_all(selected.geometry), predicate="intersects")
@@ -355,6 +353,8 @@ class ScenarioStore:
         }
         definition_store = IndicatorStore(self.settings, None, None)
         definitions = definition_store.definitions()
+        if profile["version"] == SPB_VERSION:
+            definitions.extend(definition_store.block_definitions())
         models = {"risk": profile, "support": support, "norms": norms, "indicators": definitions}
         revision = _hash({"assignment": inputs, "models": models})
         folder = self.root / "assignments" / revision
@@ -416,12 +416,24 @@ class ScenarioStore:
                              if goal["indicator"].startswith("provision:"))
             requested.update(kind for mode in specs.get("transport", {}).values() for kind in mode.get("target_types", []))
             is_synthetic = assignment["is_synthetic"] or any(data.get("is_synthetic") is True for data in parts.values())
+
+            def land_evaluator(buildings, aggregates, walk):
+                return land.project_land(base, selected, buildings, aggregates, walk,
+                                         scenario_version if "roads" in parts else None)
+
+            with_land = assignment["method_version"] == SPB_VERSION
+            services, errors = ((base.demo()[4], {}) if base.synthetic else
+                                load_baseline_services(base.settings, models["norms"], requested))
+            cached = cached_provision(base.settings) if base.identifier == "city" and not assignment["is_synthetic"] else None
             evaluation = calculate_scenario(
                 city, selected, contour, specs, models["risk"], models["support"], models["norms"],
-                base.services(models["norms"], requested), base.graphs(), parts, models["indicators"],
-                is_synthetic=is_synthetic,
+                services, base.graphs(), parts, models["indicators"],
+                cached_totals=cached, service_errors=errors,
+                is_synthetic=is_synthetic, land_evaluator=land_evaluator if with_land else None,
             )
             indicators, layers, block_layers = _statistics(evaluation, contour, models["indicators"], models["risk"])
+            if with_land:
+                land.append_land_layers(land.configuration(self.settings), evaluation, indicators, layers, block_layers)
             project = evaluation["project_buildings"]
             output = {
                 "schema_version": SCENARIO_INPUT_VERSION, "id": run_id, "name": name, "is_synthetic": is_synthetic,
@@ -446,6 +458,10 @@ class ScenarioStore:
                 },
                 "block_support": dict(zip(("baseline", "scenario"), evaluation["support_blocks"])),
             }
+            if with_land:
+                values = evaluation["capitalization"]
+                output["capitalization"] = values
+                output["land_blocks"] = _geojson(city.blocks.loc[values["zone_ids"], ["id", "geometry"]])
             if _hash(base.inputs()) != assignment["baseline_version"]:
                 raise ValueError("Исходные данные изменились во время расчёта. Сформируйте новый паспорт.")
             target.mkdir(parents=True, exist_ok=True)
@@ -459,7 +475,8 @@ class ScenarioStore:
         if metric not in metrics:
             raise FileNotFoundError(metric)
         rows = metrics[metric]
-        frame = gpd.GeoDataFrame.from_features(result["blocks"], crs=4326)
+        geometry = result["land_blocks"] if "land_blocks" in result and metric in land.LAND_LAYERS else result["blocks"]
+        frame = gpd.GeoDataFrame.from_features(geometry, crs=4326)
         frame["value"] = frame["id"].map(lambda key: rows[key][state])
         response = DatasetStore(self.settings, RunStore(self.settings.artifacts_dir)).frame_collection(frame, "blocks", bbox, zoom, "value")
         response["metadata"]["is_synthetic"] = result["is_synthetic"]
@@ -487,6 +504,8 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
     @app.get("/api/risk-profile", tags=["scenarios"])
     def risk_profile():
         profile = resolve(store.profile_definition)
+        if land.applies_to_city(settings):
+            profile = spb_profile(profile)
         criteria = [{
             "id": identifier, "name": group["name"], "unit": profile["unit"], "scale": profile["scale"],
             "value": None, "status": "missing", "components": [],

@@ -29,10 +29,11 @@ export interface Indicator {
   unit: string;
   precision: number;
   scale: number;
-  status: 'ready' | 'partial' | 'missing' | 'unavailable' | 'not_applicable';
+  status: 'ready' | 'partial' | 'missing' | 'unavailable' | 'not_applicable' | 'missing_input' | 'missing_method' | 'failed';
   is_synthetic?: boolean;
   is_test_method?: boolean;
-  source?: 'criteria';
+  source?: string;
+  criterion_id?: string;
   dependencies?: {id: string; weight?: number}[];
   operation?: 'service' | 'unavailable' | 'weighted_mean' | 'k_sd';
   direction?: 'higher_is_better' | 'lower_is_better';
@@ -44,6 +45,11 @@ export interface Indicator {
   map: IndicatorMap | null;
   run_id: string | null;
 }
+export interface CityIndicators {
+  items: Indicator[];
+  derived?: Indicator[];
+}
+
 export type LayerData = FeatureCollection<Geometry, Record<string, unknown>> & {
   metadata?: { truncated?: boolean };
 };
@@ -102,6 +108,7 @@ export interface TravelStats {
 }
 
 export interface RiskComponent extends ScenarioComparison {
+  change_pct?: number | null;
   value?: number | null;
   baseline_value?: number | null;
   scenario_value?: number | null;
@@ -204,7 +211,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   city: (signal?: AbortSignal) => request<City>('/city', {signal}),
-  indicators: (signal?: AbortSignal) => request<{items: Indicator[]}>('/indicators', {signal}),
+  indicators: (signal?: AbortSignal) => request<CityIndicators>('/indicators', {signal}),
   riskProfile: (signal: AbortSignal) => request<Pick<ScenarioResult, 'criteria' | 'method_version'>>('/risk-profile', {signal}),
   indicatorLayer: (id: string, layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/indicators/${encodeURIComponent(id)}/layers/${layer}?${params}`, {signal}),

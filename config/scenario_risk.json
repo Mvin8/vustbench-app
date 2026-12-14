@@ -6,6 +6,16 @@
   "scale": [0, 1],
   "direction": "higher_is_worse",
   "missing_policy": "require_mandatory_inputs",
+  "spb_investment": {
+    "name": "Инвестиционный риск",
+    "aggregation": "capitalization_loss",
+    "source": "OpenSpec spb-land-value-and-indicators, пилотная оценка капитализации земли Санкт-Петербурга",
+    "inputs": {
+      "total": {"name": "Капитализация всей зоны влияния", "unit": "руб.", "direction": "higher_is_better", "level": "territory", "source": "Прогноз Urbanomy для проекта и соседей в радиусе до 3 км", "aggregation": "Сумма стоимости земли по всей зоне влияния", "fields": ["land_value"], "required": true},
+      "project": {"name": "Капитализация проектных кварталов", "unit": "руб.", "direction": "higher_is_better", "level": "territory", "source": "Прогноз Urbanomy для выбранных кварталов", "aggregation": "Сумма стоимости земли проектных кварталов", "fields": ["land_value"], "required": false},
+      "neighbors": {"name": "Капитализация соседних кварталов", "unit": "руб.", "direction": "higher_is_better", "level": "territory", "source": "Прогноз Urbanomy для соседей в радиусе до 3 км", "aggregation": "Сумма стоимости земли соседних кварталов", "fields": ["land_value"], "required": false}
+    }
+  },
   "territory_aggregation": {
     "population": {"unit": "чел.", "level": "block", "source": "population_balanced (B), population (S) или квартальный агрегат", "aggregation": "sum", "fields": ["population"]},
     "floor_area": {"unit": "м²", "level": "block", "source": "поэтажная площадь зданий, building_area × storeys_count (B) или квартальный агрегат", "aggregation": "sum", "fields": ["build_floor_area"]},

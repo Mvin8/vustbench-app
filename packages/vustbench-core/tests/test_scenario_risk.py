@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from shapely import box
 
-from vustbench_core.risk import RiskState, evaluate_risks, validate_passport
+from vustbench_core.risk import RiskState, evaluate_risks, spb_profile, validate_passport
 
 
 @pytest.fixture
@@ -226,3 +226,55 @@ def test_investment_discounts_and_keeps_known_budget_component(profile):
     assert result["value"] is None
     assert result["components"][0]["value"] == pytest.approx(0.2)
     assert result["components"][1]["reason"]
+
+
+def test_spb_risk_is_loss_of_total_capitalization_with_separate_area_details(profile):
+    data = {"selected_ids": ["A"], "baseline": {"A": 100, "B": 900}, "scenario": {"A": 150, "B": 600}}
+    city = spb_profile(profile)
+    result = ratings(city, {}, capitalization=data)["investment"]
+    total, project, neighbors = result["components"]
+    assert result["methodology_version"] == "spb-capitalization-1"
+    assert result["value"] == total["value"] == 0.25
+    assert (total["baseline"], total["scenario"], total["delta"], total["change_pct"]) == (1000, 750, -250, -25)
+    assert project["value"] == 0 and project["change_pct"] == 50
+    assert neighbors["value"] == pytest.approx(1 / 3)
+    assert profile["version"] == "scenario-risk-1"
+    assert ratings(profile, {}, capitalization=data)["investment"]["value"] is None
+    with pytest.raises(ValueError, match="веса"):
+        validate_passport(city, {"weights": {"investment": {"total": 0.5}}})
+
+
+@pytest.mark.parametrize("price, risk", [(100, 0), (0, 1), (250, 0)])
+def test_spb_empty_neighbor_area_does_not_block_score(profile, price, risk):
+    data = {"selected_ids": ["A"], "baseline": {"A": 100}, "scenario": {"A": price}}
+    result = ratings(spb_profile(profile), {}, capitalization=data)["investment"]
+    assert result["value"] == risk
+    assert result["components"][2]["value"] is None
+    assert result["components"][2]["reason"]
+
+
+@pytest.mark.parametrize("missing", [None, -1, float("inf"), float("nan")])
+def test_spb_partial_zone_only_exports_comparable_sums(profile, missing):
+    data = {"selected_ids": ["A"], "baseline": {"A": 100, "B": 300}, "scenario": {"A": 80, "B": missing}}
+    result = ratings(spb_profile(profile), {}, capitalization=data)["investment"]
+    total, project, neighbors = result["components"]
+    assert result["value"] is total["value"] is neighbors["value"] is None
+    assert total["baseline"] == 400
+    assert total["scenario"] is total["delta"] is total["change_pct"] is None
+    assert total["coverage"] == {"comparable": 1, "total": 2, "share": 0.5}
+    assert total["comparable"] == {"baseline": 100, "scenario": 80, "delta": -20}
+    assert project["value"] == pytest.approx(0.2)
+    json.dumps(result, allow_nan=False)
+
+
+def test_spb_zero_baseline_unmatched_ids_and_missing_source(profile):
+    city = spb_profile(profile)
+    data = {"selected_ids": ["A"], "baseline": {"A": 0}, "scenario": {"A": 50}}
+    result = ratings(city, {}, capitalization=data)["investment"]
+    assert result["value"] is None and result["components"][0]["change_pct"] is None
+    assert result["components"][0]["delta"] == 50
+    data.update(selected_ids=["A", "B"], baseline={"B": 10})
+    result = ratings(city, {}, capitalization=data)["investment"]
+    assert result["value"] is None and result["components"][0]["coverage"]["comparable"] == 0
+    error = {"reason": "Недоступен граф."}
+    assert ratings(city, {}, capitalization=error)["investment"]["reason"] == error["reason"]

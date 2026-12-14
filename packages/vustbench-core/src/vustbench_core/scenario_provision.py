@@ -46,24 +46,28 @@ def provision_totals(buildings, services, norm, graph):
     return totals, None
 
 
-def service_provision(buildings, services, norms, graph, contour_ids, block_ids, *, missing_reason=None):
-    """Каждый коэффициент строится из сумм спроса на своём пространственном уровне."""
+def service_provision(buildings, services, norms, graph, contour_ids, block_ids, *, missing_reason=None,
+                      cached_totals=None, service_errors=None):
+    """Reuse building-level counts only before selecting the assessment contour."""
     territory, blocks, reasons = {}, {}, {}
+    member = buildings.block_id
+    selected_rows = member.isin(contour_ids) if contour_ids is not None else None
     for kind, norm in norms.items():
-        if missing_reason:
-            totals, reason = None, missing_reason
-        else:
-            layer = services.get(kind)
+        reason = (service_errors or {}).get(kind) or missing_reason
+        layer = services.get(kind)
+        if reason or layer is None:
+            reasons[kind] = reason or "Нет полного состава сервисов."
+            continue
+        totals = cached_totals(kind, norm, buildings) if cached_totals is not None and graph is not None else None
+        if totals is None:
             totals, reason = provision_totals(buildings, layer, norm, graph)
         if totals is None:
             reasons[kind] = reason
             continue
-        member = buildings.block_id
-        totals["block_id"] = member
-        selected = totals.loc[member.isin(contour_ids)] if contour_ids is not None else totals
+        selected = totals.loc[selected_rows] if selected_rows is not None else totals
         total = selected[["demand", "supplied"]].sum()
         territory[kind] = {"demand": int(total.demand), "supplied": int(total.supplied)}
-        by_block = totals.groupby("block_id")[["demand", "supplied"]].sum().reindex(block_ids, fill_value=0)
+        by_block = selected.groupby(member)[["demand", "supplied"]].sum().reindex(block_ids, fill_value=0)
         blocks[kind] = by_block["supplied"].div(by_block["demand"].where(by_block["demand"] > 0))
         if not total.demand:
             reasons[kind] = "В контуре нет спроса на сервис."

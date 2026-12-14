@@ -19,19 +19,13 @@ services:
       IDUEDU_PBF_PATH: ${IDUEDU_PBF_PATH:-}
     volumes:
       - ./data:/app/data:ro
-      - ./synthetic-data:/app/synthetic-data:ro
       - ./config:/app/config:ro
-      - ./scripts:/app/scripts:ro
-      - artifacts:/app/artifacts
+      - ${VUSTBENCH_ARTIFACTS_HOST:-artifacts}:/app/artifacts
     command:
       - /bin/sh
       - -ec
       - |
         if [ "$$VUSTBENCH_PREPARE_BASELINE" = "1" ] && [ -f /app/data/buildings.geojson ] && [ -f /app/data/blocks.geojson ] && [ -f /app/data/bn_service_types.json ]; then
-          scratch_dir=$$(mktemp -d)
-          if python /app/scripts/prepare_service_inputs.py --viewer "$$scratch_dir/inputs"; then
-            export VUSTBENCH_SYNTHETIC_DATA_DIR="$$scratch_dir/inputs"
-          fi
           exec python -m vustbench_app serve --prepare
         fi
         exec python -m vustbench_app serve

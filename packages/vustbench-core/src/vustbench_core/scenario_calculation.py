@@ -7,7 +7,8 @@ import geopandas as gpd
 import pandas as pd
 from shapely import union_all
 
-from .risk import RiskState, evaluate_risks, validate_passport
+from .city_statistics import density_statistics
+from .risk import SPB_VERSION, RiskState, evaluate_risks, validate_passport
 from .scenario import (
     as_frame, block_quantities, collection, combine_buildings, feature_parts, geometry,
     import_aggregates, import_buildings, import_services, number, replace_services,
@@ -143,7 +144,8 @@ def _transport(before, after, baseline_graphs, scenario_graphs, before_services,
 
 
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
-                       baseline_graphs, inputs, indicator_definitions, *, is_synthetic):
+                       baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
+                       cached_totals=None, service_errors=None):
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -181,6 +183,7 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         measures = block_quantities(buildings, contour, metric_crs, aggregate, compare=is_project and detailed)
         service_totals, service_blocks, reasons = service_provision(
             buildings, layers, needed_norms, graphs.get("walk"), scope, contour_index,
+            cached_totals=None if is_project else cached_totals, service_errors=service_errors,
             missing_reason="Для агрегатов нет координат проектных зданий." if aggregates_only else None,
         )
         support, support_blocks = support_profiles(support_model, support_ids, service_totals, service_blocks, contour_index, reasons)
@@ -197,6 +200,25 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
             value = _scalar(total)
             put(key, value, definition["unit"], definition["source"],
                 "Нет обязательных данных по одному или нескольким кварталам." if value is None else None)
+        if profile["version"] == SPB_VERSION:
+            areas = measures[["population", "footprint_area", "build_floor_area", "living_area", "site_area"]].rename(
+                columns={"build_floor_area": "floor_area"}
+            )
+            areas["building_count"] = buildings.groupby("block_id").size().reindex(contour_index, fill_value=0)
+            if aggregates_only:
+                areas.loc[selected.index, "building_count"] = float("nan")
+            fields, totals = density_statistics(areas.astype(float), contour_geometry.area)
+            for spec in indicator_definitions:
+                if spec["calculator"] != "city_extent":
+                    continue
+                field = spec["result_field"]
+                key = field if field in {"floor_area", "fsi"} else spec["id"]
+                measures[key] = fields[field]
+                missing = "Недостаточно исходных данных по кварталам."
+                if aggregates_only and field in {"building_count", "building_density"}:
+                    missing = "Агрегаты не содержат количества проектных зданий."
+                put(key, totals[field], spec["unit"], "Застройка в фиксированных кварталах",
+                    missing if totals[field] is None else None)
         if all_city:
             unassigned = buildings.loc[~buildings.block_id.isin(contour_index), "population"].sum(skipna=False)
             recorded = indicators["population"]["value"]
@@ -237,13 +259,15 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     after_origins = after if all_city else after.loc[after.block_id.isin(contour_index)]
     transport = _transport(before_origins, after_origins, baseline_graphs, scenario_graphs,
                            baseline_services, availability, passport, detailed)
-    criteria = evaluate_risks(profile, passport, left[0], right[0], transport, contour_geometry, is_synthetic=is_synthetic)
+    capitalization = land_evaluator(after, aggregates, scenario_graphs.get("walk")) if land_evaluator else None
+    criteria = evaluate_risks(profile, passport, left[0], right[0], transport, contour_geometry,
+                              is_synthetic=is_synthetic, capitalization=capitalization)
     if all("natural_areas" in state.environment for state in (left[0], right[0])):
         old, new = (union_all(state.environment["natural_areas"]).intersection(contour_geometry) for state in (left[0], right[0]))
         right[1]["land_take"] = metric_blocks.intersection(old.difference(new)).area
         left[1]["land_take"] = 0.0
     return {
-        "criteria": criteria, "records": [left[0], right[0]], "measures": [left[1], right[1]],
+        "capitalization": capitalization, "criteria": criteria, "records": [left[0], right[0]], "measures": [left[1], right[1]],
         "support_blocks": [left[2], right[2]], "service_totals": [left[3], right[3]],
         "service_reasons": [left[4], right[4]], "transport": transport,
         "project_buildings": project,

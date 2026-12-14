@@ -7,7 +7,7 @@ import ScenarioCriteriaPanel from './ScenarioCriteriaPanel';
 import ScenarioPanel from './ScenarioPanel';
 import TerritoryPanel from './TerritoryPanel';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
-import type { City, Indicator, IndicatorMap, RiskGroup, ScenarioBaseline, ScenarioLayer, ScenarioMap, ScenarioResult, ScenarioState } from './api';
+import type { City, CityIndicators, Indicator, IndicatorMap, RiskGroup, ScenarioBaseline, ScenarioLayer, ScenarioMap, ScenarioResult, ScenarioState } from './api';
 
 const scenarioMapStyle = (layer: ScenarioLayer, state: ScenarioState): IndicatorMap => {
   const span = Math.max(layer.range[1] - layer.range[0], 0.001);
@@ -24,7 +24,8 @@ export default function App() {
   const mobile=!screens.lg;
   const [drawerOpen,setDrawerOpen]=useState(false);
   const [city,setCity]=useState<City>();
-  const [indicators,setIndicators]=useState<Indicator[]>([]);
+  const [catalog,setCatalog]=useState<CityIndicators>({items:[]});
+  const indicators=useMemo(()=>[...catalog.items,...(catalog.derived ?? [])],[catalog]);
   const [riskGroups,setRiskGroups]=useState<RiskGroup[]>();
   const [riskError,setRiskError]=useState<string>();
   const [activeTab,setActiveTab]=useState('territory');
@@ -47,7 +48,7 @@ export default function App() {
   const mapCity=drafting ? draftCity : scenarioResult?.city ?? city;
   const activeLayer=scenarioResult?.layers.find(layer=>layer.id===scenarioLayer);
   const displayedScenarioIndicators: Indicator[]=scenarioResult?.indicators.map(row=>{
-    const definition=indicators.find(item=>item.id===row.id);
+    const definition=catalog.items.find(item=>item.id===row.id);
     const layer=scenarioResult.layers.find(item=>item.id===row.layer_id);
     const value=row[scenarioState];
     return {
@@ -105,10 +106,11 @@ export default function App() {
           result=await api.indicators(controller.signal);
         }
         if(controller.signal.aborted)return;
-        setIndicators(result.items);
+        setCatalog(result);
+        const available=[...result.items,...(result.derived ?? [])];
         setSelectedId(previous=>{
-          if(result.items.some(item=>item.id===previous && item.map?.available))return previous;
-          return result.items.find(item=>item.map?.available)?.id;
+          if(available.some(item=>item.id===previous && item.map?.available))return previous;
+          return available.find(item=>item.map?.available)?.id;
         });
         setError(undefined);
       } catch(reason) {
@@ -143,7 +145,9 @@ export default function App() {
       <div hidden={activeTab!=='criteria'}>
         {scenarioResult || riskGroups ? <ScenarioCriteriaPanel key={scenarioResult?.id} result={scenarioResult}
           criteria={scenarioResult?.criteria ?? riskGroups ?? []} state={scenarioState}
-          onState={setScenarioState} layerId={scenarioLayer} onLayer={setScenarioLayer} onNavigate={resetScroll} />
+          derived={scenarioResult ? undefined : catalog.derived} onState={setScenarioState}
+          layerId={scenarioResult ? scenarioLayer : selectedId} onLayer={scenarioResult ? setScenarioLayer : setSelectedId}
+          onNavigate={resetScroll} />
           : riskError ? <Alert type="error" title={riskError}
             action={<Button size="small" onClick={()=>setRetry(value=>value+1)}>Повторить</Button>} /> : <Spin />}
       </div>
@@ -157,7 +161,7 @@ export default function App() {
       </div>
       <div hidden={activeTab!=='territory'}>
         <Space orientation="vertical" size="middle" className="full-width">
-          <TerritoryPanel city={city} indicators={indicators} />
+          <TerritoryPanel city={city} indicators={catalog.items} />
           <ScenarioPanel baseline={scenarioBaseline} onBaseline={baseline=>{setScenarioBaseline(baseline);setScenarioBlocks(baseline?.example_block_ids ?? []);}}
             blockIds={scenarioBlocks} onBlocks={setScenarioBlocks} result={scenarioResult} onResult={openScenario}
             onOpenMap={mobile ? ()=>setDrawerOpen(false) : undefined} />

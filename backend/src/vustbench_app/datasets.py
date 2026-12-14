@@ -87,6 +87,21 @@ class DatasetStore:
         frame = self._frame(layer, service, run_id)
         return self.frame_collection(frame, layer, bbox, zoom, value_field)
 
+    def block_statistics_path(self):
+        return self.settings.artifacts_dir / "inputs" / self.city.metadata["data_version"] / "block-statistics-1.parquet"
+
+    def block_statistics_layer(self, field, bbox, zoom):
+        path = self.block_statistics_path()
+        key = ("block_statistics", path, path.stat().st_mtime_ns)
+        with self._lock:
+            if key not in self._frames:
+                frame = gpd.read_parquet(path).to_crs(4326)
+                self._frames[key] = frame.loc[frame.geom_type.isin(["Polygon", "MultiPolygon"]) & frame.area_km2.gt(0)]
+                while len(self._frames) > 8:
+                    self._frames.popitem(last=False)
+            frame = self._frames[key]
+        return self.frame_collection(frame, "blocks", bbox, zoom, field)
+
     def provision_layer(self, layer, sources, bbox, zoom, value_field):
         if layer == "buildings" and zoom < MIN_BUILDING_ZOOM:
             return self._collection([], 0, zoom, min_zoom=MIN_BUILDING_ZOOM)

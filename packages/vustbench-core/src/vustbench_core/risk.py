@@ -1,12 +1,24 @@
 """Пилотная методика сравнения исходного и проектного состояний."""
 
 from dataclasses import dataclass, field
-from math import isfinite
+from math import fsum, isfinite
 from numbers import Real
 
 from shapely import union_all
 
 from .territory_effects import territory_effects
+
+
+SPB_VERSION = "spb-capitalization-1"
+
+
+def spb_profile(profile: dict) -> dict:
+    """Профиль Петербурга сохраняет пять групп и меняет только инвестиционную оценку."""
+    investment = profile["spb_investment"]
+    return {
+        **profile, "version": SPB_VERSION, "pilot": True, "source": investment["source"],
+        "groups": {**profile["groups"], "investment": investment},
+    }
 
 
 @dataclass
@@ -69,6 +81,8 @@ def validate_profile(profile: dict) -> None:
         "legal": ("mandatory_violation", {"rule"}),
         "investment": ("weighted_mean", {"cost", "npv"}),
     }
+    if profile.get("version") == SPB_VERSION:
+        expected["investment"] = ("capitalization_loss", {"total", "project", "neighbors"})
     groups = profile.get("groups", {})
     if (not profile.get("version") or profile.get("scale") != [0, 1] or set(groups) != set(expected)
             or profile.get("direction") != "higher_is_worse" or profile.get("missing_policy") != "require_mandatory_inputs"):
@@ -99,6 +113,8 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if not isinstance(weights, dict) or set(weights) - {"environment", "transport", "investment"}:
         raise ValueError("Веса паспорта должны относиться к экологическим, транспортным или инвестиционным входам.")
     for group, overrides in weights.items():
+        if group == "investment" and profile["version"] == SPB_VERSION:
+            raise ValueError("Для риска снижения капитализации веса не применяются.")
         if not isinstance(overrides, dict) or set(overrides) - profile["groups"][group]["inputs"].keys():
             raise ValueError(f"Неизвестный вход во взвешивании критерия «{group}».")
         _validate_weights((item["weight"] for item in _input_definitions(profile, passport, group).values()), group)
@@ -144,6 +160,8 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if modes:
         _validate_weights((settings.get("weight", mode_definitions[mode]["weight"])
                            for mode, settings in modes.items()), "Режимы транспорта")
+    if profile["version"] == SPB_VERSION:
+        return
     finance = passport.get("finance", {})
     if not isinstance(finance, dict):
         raise ValueError("Финансовый паспорт должен быть объектом.")
@@ -499,6 +517,46 @@ def _investment(inputs, passport, baseline, scenario):
     return _summary(rows, "Нет финансового паспорта."), rows, {}
 
 
+def _capitalization(inputs, data):
+    def prices(state):
+        numbers = {i: _number(value) for i, value in data.get(state, {}).items()}
+        return {i: value for i, value in numbers.items() if value is not None and value >= 0}
+
+    def total_for(prices, ids):
+        if not ids or not ids.issubset(prices):
+            return None
+        try:
+            return fsum(prices[i] for i in ids)
+        except OverflowError:
+            return None
+
+    baseline, scenario = prices("baseline"), prices("scenario")
+    selected = set(data.get("selected_ids", ()))
+    zone = selected.union(data.get("zone_ids", ()), data.get("baseline", {}), data.get("scenario", {}))
+    rows = []
+    for key, ids in (("total", zone), ("project", selected), ("neighbors", zone - selected)):
+        before, after = total_for(baseline, ids), total_for(scenario, ids)
+        paired = ids.intersection(baseline, scenario)
+        known_before, known_after = total_for(baseline, paired), total_for(scenario, paired)
+        reason = None
+        if not selected or not ids:
+            reason = data.get("reason") or ("Нет соседних кварталов." if selected else "Нет выбранных кварталов.")
+        elif before is None or after is None:
+            reason = data.get("reason") or "Нет сопоставимого прогноза по всем кварталам."
+        elif before == 0:
+            reason = "Исходная стоимость земли равна нулю."
+        raw = _number((before - after) / before) if reason is None else None
+        rows.append(_component(
+            key, inputs[key], before, after, raw=raw, original_raw=0 if before else None, reason=reason,
+            change_pct=_number(100 * (after - before) / before) if raw is not None else None,
+            normalization={"type": "Доля потери исходной стоимости земли", "denominator": before},
+            coverage={"comparable": len(paired), "total": len(ids), "share": len(paired) / len(ids) if ids else None},
+            comparable={"baseline": known_before, "scenario": known_after, "delta": _delta(known_before, known_after)},
+        ))
+    total = rows[0]
+    return (total["value"], total["baseline_value"], total["reason"]), rows, {}
+
+
 def _mark_synthetic(rows, synthetic):
     for row in rows:
         row["is_synthetic"] = bool(synthetic or row.get("is_synthetic"))
@@ -506,7 +564,7 @@ def _mark_synthetic(rows, synthetic):
 
 
 def evaluate_risks(profile: dict, passport: dict, baseline: RiskState, scenario: RiskState,
-                   transport: dict, contour, *, is_synthetic: bool = False) -> list[dict]:
+                   transport: dict, contour, *, is_synthetic: bool = False, capitalization: dict | None = None) -> list[dict]:
     """Рассчитать оценки единым профилем. Контур и природные территории заданы в метрах."""
     validate_passport(profile, passport)
     inputs = {group: _input_definitions(profile, passport, group) for group in profile["groups"]}
@@ -516,7 +574,8 @@ def evaluate_risks(profile: dict, passport: dict, baseline: RiskState, scenario:
         "environment": _environment(inputs["environment"], baseline, scenario, contour),
         "transport": _transport(profile["groups"]["transport"], inputs["transport"], passport, transport),
         "legal": _legal(inputs["legal"]["rule"], passport, baseline, scenario),
-        "investment": _investment(inputs["investment"], passport, baseline, scenario),
+        "investment": (_capitalization(inputs["investment"], capitalization or {}) if profile["version"] == SPB_VERSION
+                       else _investment(inputs["investment"], passport, baseline, scenario)),
     }
     rows = []
     for identifier, ((value, before, reason), components, extra) in results.items():

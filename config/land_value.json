@@ -1,0 +1,14 @@
+{
+  "version": "spb-land-1",
+  "urbanomy_revision": "b5db9536c4ef20b7f518833b7e2fa49415d1f809",
+  "blocks_sha256": "723e1cfa89ce84133a4779c90160cc5a685472bb6bc22f75c655f7c79530d081",
+  "model": "models/catboost_land_value_no_services.cbm",
+  "model_sha256": "a39448f9521fc533f86594f541962d0780a35439b4bbd5a443f23dbb5ba530b0",
+  "groups": [{"name": "Капитализация земли", "number": ""}],
+  "colors": ["#fff7bc", "#fec44f", "#f03b20", "#800026"],
+  "metrics": {
+    "land_value": {"name": "Стоимость земли", "unit": "руб.", "precision": 0},
+    "land_value_per_sqm": {"name": "Стоимость земли за м²", "unit": "руб./м²", "precision": 2},
+    "land_change_pct": {"name": "Изменение капитализации", "unit": "%", "precision": 2}
+  }
+}
