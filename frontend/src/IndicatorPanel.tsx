@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Collapse, Table, Tag } from 'antd';
+import { Button, Collapse, Popover, Table, Tag, Typography } from 'antd';
 import type { Indicator } from './api';
 import { indicatorValue, provenanceLabel } from './metric';
 
@@ -43,8 +43,17 @@ export default function IndicatorPanel({items,selectedId,onSelect,mobile}: Props
       {title:'№ показателя',dataIndex:'number',width:76},
       {title:'Название',dataIndex:'name',render:(name: string,item)=>{
         const label = provenanceLabel(item);
-        return <>{name}{label && <div><Tag color="gold">{label}</Tag></div>}
-          {item.value === null && item.reason && <div>{item.reason}</div>}</>;
+        const reason = item.value === null && item.reason;
+        return <>{name}{label && <><br /><Tag color="gold">{label}</Tag></>}
+          {reason && <span onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
+            {' '}<Popover trigger={['hover', 'click']} placement="top"
+              styles={{root:{maxWidth:'min(320px, 90vw)', overflowWrap:'anywhere'}}}
+              content={<Typography.Text type="danger">{reason}</Typography.Text>}>
+              <Button size="small" color="danger" variant="filled" aria-label={`Почему нет значения: ${name}`}>
+                <strong>!</strong>
+              </Button>
+            </Popover>
+          </span>}</>;
       }},
       {title:'Единица измерения',dataIndex:'unit',width:82},
       {title:'Значение',width:indicators.some(item=>indicatorValue(item).length>10) ? 160 : 80,
