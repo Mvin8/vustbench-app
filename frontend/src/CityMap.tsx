@@ -1,5 +1,5 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Descriptions, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Flex, Space, Spin, Statistic, Tag, Typography } from 'antd';
 import { AimOutlined, CloseOutlined } from '@ant-design/icons';
 import * as maplibregl from 'maplibre-gl';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -227,22 +227,30 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     {selection && properties && <Card size="small" className="map-selection"
       title={selection.kind === 'services' ? 'Сервис' : selection.kind === 'blocks' ? 'Квартал' : 'Здание'}
       extra={<Button type="text" size="small" icon={<CloseOutlined />} aria-label="Закрыть карточку" onClick={() => setSelection(undefined)} />}>
-      <Descriptions size="small" column={1} items={[
-        ...(resultId && selection.kind === 'blocks' && properties.id !== undefined
-          ? [{key: 'id', label: 'Квартал', children: String(properties.id)}] : []),
-        ...(indicator && view && (selection.kind === view.layer || selection.kind === view.overview_layer)
-          ? [{key: 'value', label: metricTitle(indicator), children: <Space wrap>
-              {metric(properties[view.field], indicator)}
-              {properties.is_estimated === true && <Tag color="gold">Оценочное значение</Tag>}
-            </Space>}] : []),
-        ...(view?.field !== 'population' && typeof properties.population === 'number'
-          ? [{key: 'population', label: 'Население', children: number(properties.population)}] : []),
-        ...(selection.kind === 'services' ? [
-          {key: 'capacity', label: 'Вместимость', children: number(properties.capacity)},
-          {key: 'load', label: 'Загрузка', children: number(properties.service_load)},
-          ...(properties.capacity_estimated ? [{key: 'estimated', label: 'Вместимость', children: 'Оценённая'}] : []),
-        ] : []),
-      ]} />
+      <Flex vertical gap="small">
+        {indicator && view && (selection.kind === view.layer || selection.kind === view.overview_layer) &&
+          <Flex vertical align="start" gap={4}>
+            <Statistic title={metricTitle(indicator).replace(/\s*\(\d+ из \d+ кварталов\)$/, '')}
+              value={metric(properties[view.field], indicator)} />
+            {properties.is_estimated === true && <Tag color="gold">Оценочное значение</Tag>}
+          </Flex>}
+        {resultId && selection.kind === 'blocks' && properties.id !== undefined &&
+          <MapDetail label="Квартал" value={String(properties.id)} />}
+        {view?.field !== 'population' && typeof properties.population === 'number' &&
+          <MapDetail label="Население" value={number(properties.population)} />}
+        {selection.kind === 'services' && <>
+          <MapDetail label="Вместимость" value={number(properties.capacity)} />
+          <MapDetail label="Загрузка" value={number(properties.service_load)} />
+          {properties.capacity_estimated === true && <Tag color="gold">Оценочная вместимость</Tag>}
+        </>}
+      </Flex>
     </Card>}
   </div>;
+}
+
+function MapDetail({label, value}: {label: string; value: string}) {
+  return <Flex justify="space-between" wrap gap="small">
+    <Typography.Text type="secondary">{label}</Typography.Text>
+    <Typography.Text>{value}</Typography.Text>
+  </Flex>;
 }

@@ -170,10 +170,25 @@ html, body, #root {
   position: absolute;
   bottom: 36px;
   left: 12px;
-  width: 330px;
+  width: 340px;
   max-width: calc(100% - 24px);
   max-height: calc(100% - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.map-selection .ant-card-body {
   overflow-y: auto;
+}
+
+.map-selection .ant-statistic {
+  width: 100%;
+}
+
+.map-selection .ant-statistic-content-value {
+  max-width: 100%;
+  word-break: normal;
 }
 
 .map-fatal {
