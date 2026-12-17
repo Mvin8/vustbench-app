@@ -1,13 +1,15 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Drawer, Grid, Layout, Segmented, Space, Spin, Tabs, Typography } from 'antd';
-import { BarChartOutlined } from '@ant-design/icons';
+import { BarChartOutlined, LogoutOutlined } from '@ant-design/icons';
 import CityMap from './CityMap';
 import IndicatorPanel from './IndicatorPanel';
 import ScenarioCriteriaPanel from './ScenarioCriteriaPanel';
 import ScenarioPanel from './ScenarioPanel';
 import TerritoryPanel from './TerritoryPanel';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
-import type { City, CityIndicators, Indicator, IndicatorMap, RiskGroup, ScenarioBaseline, ScenarioLayer, ScenarioMap, ScenarioResult, ScenarioState } from './api';
+import type { City, CityIndicators, Indicator, IndicatorMap, ScenarioBaseline, ScenarioLayer, ScenarioMap, ScenarioResult, ScenarioState } from './api';
+
+const sidebarWidth = 700;
 
 const scenarioMapStyle = (layer: ScenarioLayer, state: ScenarioState): IndicatorMap => {
   const span = Math.max(layer.range[1] - layer.range[0], 0.001);
@@ -26,12 +28,21 @@ export default function App() {
   const [city,setCity]=useState<City>();
   const [catalog,setCatalog]=useState<CityIndicators>({items:[]});
   const indicators=useMemo(()=>[...catalog.items,...(catalog.derived ?? [])],[catalog]);
-  const [riskGroups,setRiskGroups]=useState<RiskGroup[]>();
-  const [riskError,setRiskError]=useState<string>();
+  const [criterionLayer,setCriterionLayer]=useState<string>();
+  const criteriaSection=useRef<HTMLElement>(null);
   const [activeTab,setActiveTab]=useState('territory');
   const [scenarioBaseline,setScenarioBaseline]=useState<ScenarioBaseline>();
   const [scenarioBlocks,setScenarioBlocks]=useState<string[]>([]);
   const [scenarioResult,setScenarioResult]=useState<ScenarioResult>();
+  const [pending,setPending]=useState<'example'|'project'>();
+  const selectModel=useCallback((model:ScenarioBaseline)=>{
+    setScenarioBaseline(model);
+    setScenarioBlocks(model.example_block_ids ?? []);
+    setScenarioResult(undefined);
+    setScenarioLayer(undefined);
+    setCriterionLayer(undefined);
+    setScenarioState('scenario');
+  },[]);
   const [scenarioState,setScenarioState]=useState<ScenarioState>('scenario');
   const [scenarioLayer,setScenarioLayer]=useState<string>();
   const [selectedId,setSelectedId]=useState<string>();
@@ -44,10 +55,16 @@ export default function App() {
     name: scenarioBaseline.name, bounds: scenarioBaseline.bounds,
     building_count:0, blocks_count:0, population:0, data_version:scenarioBaseline.id,
   }),[scenarioBaseline]);
-  const drafting=activeTab==='territory' && scenarioBaseline;
-  const mapCity=drafting ? draftCity : scenarioResult?.city ?? city;
-  const activeLayer=scenarioResult?.layers.find(layer=>layer.id===scenarioLayer);
-  const displayedScenarioIndicators: Indicator[]=scenarioResult?.indicators.map(row=>{
+  const otherModel=scenarioBaseline && scenarioBaseline.id!=='city';
+  const drafting=!scenarioResult && (activeTab==='territory' || otherModel) && scenarioBaseline;
+  const resultCity=useMemo(()=>scenarioResult?.building_layers
+    ? {...scenarioResult.city, bounds:scenarioResult.building_layers.bounds} : scenarioResult?.city,[scenarioResult]);
+  const mapCity=drafting ? draftCity : resultCity ?? city;
+  const activeLayerId=activeTab==='territory' ? criterionLayer : scenarioLayer;
+  const activeLayer=scenarioResult?.layers.find(layer=>layer.id===activeLayerId);
+  const displayedScenarioIndicators: Indicator[]=scenarioResult?.indicators.filter(row=>
+    (!row.id.startsWith('provision:') || row.number) && !(row.id==='population' && scenarioResult.indicators.some(i=>i.id==='indicator:16'))
+  ).sort((a,b)=>(a.number || '').localeCompare(b.number || '', 'ru', {numeric:true})).map(row=>{
     const definition=catalog.items.find(item=>item.id===row.id);
     const layer=scenarioResult.layers.find(item=>item.id===row.layer_id);
     const value=row[scenarioState];
@@ -72,22 +89,11 @@ export default function App() {
     : selected;
   const scenarioMap: ScenarioMap | undefined = drafting ? {
     kind:'assignment', baselineId:drafting.id, selected:scenarioBlocks,
-    onToggle:id=>setScenarioBlocks(previous=>previous.includes(id) ? previous.filter(block=>block!==id) : [...previous,id]),
+    onToggle:id=>{if (!pending && activeTab==='territory') setScenarioBlocks(previous=>previous.includes(id) ? previous.filter(block=>block!==id) : [...previous,id]);},
   } : scenarioResult ? {
-    kind:'result', resultId:scenarioResult.id, metricId:activeLayer?.id ?? '', state:scenarioState,
+    kind:'result', buildings:scenarioResult.building_layers, blocks:scenarioResult.passport.blocks,
+    values:activeLayer && scenarioResult.block_layers[activeLayer.id], state:scenarioState,
   } : undefined;
-
-  useEffect(()=>{
-    const controller=new AbortController();
-    void api.riskProfile(controller.signal).then(({criteria})=>{
-      if(controller.signal.aborted)return;
-      setRiskGroups(criteria);
-      setRiskError(undefined);
-    }).catch(reason=>{
-      if(!controller.signal.aborted)setRiskError(errorMessage(reason));
-    });
-    return ()=>controller.abort();
-  },[retry]);
 
   useEffect(()=>{
     if(showingScenario)return;
@@ -134,41 +140,41 @@ export default function App() {
   const openScenario=(next?: ScenarioResult)=>{
     if(next?.id!==scenarioResult?.id) {
       setScenarioState('scenario');
-      setScenarioLayer(next?.layers[0]?.id);
+      setCriterionLayer(undefined);
+      setScenarioLayer(next?.layers.find(item=>item.id==='fsi')?.id ?? next?.layers[0]?.id);
       setScenarioResult(next);
     }
-    if(next) setActiveTab('criteria');
+    setActiveTab('territory');
     resetScroll();
   };
   const panel=<div className="sidebar-content">
     <Tabs className="sidebar-tabs" activeKey={activeTab} onChange={key=>{setActiveTab(key);resetScroll();}}
-      items={[{key:'territory',label:'Загрузка данных'},{key:'criteria',label:'Критерии'},
-        {key:'indicators',label:'Показатели'}]} />
+      tabBarExtraContent={showingScenario && <Button icon={<LogoutOutlined />} aria-label="Выйти из сценария"
+        onClick={()=>openScenario()}>{mobile ? 'Выйти' : 'Выйти из сценария'}</Button>}
+      items={[{key:'territory',label:'Загрузка данных'},{key:'indicators',label:'Показатели'}]} />
     <div ref={scrollBody} className="sidebar-scroll" aria-label="Содержимое вкладки">
-      <div hidden={activeTab!=='criteria'}>
-        {scenarioResult || riskGroups ? <ScenarioCriteriaPanel key={scenarioResult?.id} result={scenarioResult}
-          criteria={scenarioResult?.criteria ?? riskGroups ?? []} state={scenarioState}
-          derived={scenarioResult ? undefined : catalog.derived} onState={setScenarioState}
-          layerId={scenarioResult ? scenarioLayer : selectedId} onLayer={scenarioResult ? setScenarioLayer : setSelectedId}
-          onNavigate={resetScroll} />
-          : riskError ? <Alert type="error" title={riskError}
-            action={<Button size="small" onClick={()=>setRetry(value=>value+1)}>Повторить</Button>} /> : <Spin />}
-      </div>
       <div hidden={activeTab!=='indicators'}>
         {scenarioResult ? <Space orientation="vertical" className="full-width" size="middle">
           <Segmented block aria-label="Состояние территории" options={scenarioStates} value={scenarioState} onChange={setScenarioState} />
           <IndicatorPanel key={scenarioResult.id} items={displayedScenarioIndicators} mobile={mobile}
             selectedId={scenarioResult.indicators.find(item=>item.layer_id===scenarioLayer)?.id}
             onSelect={item=>{const layer=scenarioResult.indicators.find(row=>row.id===item.id)?.layer_id;if(layer)setScenarioLayer(layer);}} />
-        </Space> : <IndicatorPanel items={indicators} selectedId={selectedId} onSelect={choose} mobile={mobile} />}
+        </Space> : otherModel ? <Typography.Text type="secondary">Сначала рассчитайте сценарий.</Typography.Text>
+          : <IndicatorPanel items={indicators} selectedId={selectedId} onSelect={choose} mobile={mobile} />}
       </div>
       <div hidden={activeTab!=='territory'}>
         <Space orientation="vertical" size="middle" className="full-width">
-          <TerritoryPanel city={city} indicators={catalog.items} />
-          <ScenarioPanel baseline={scenarioBaseline} onBaseline={baseline=>{setScenarioBaseline(baseline);setScenarioBlocks(baseline?.example_block_ids ?? []);}}
-            blockIds={scenarioBlocks} onBlocks={setScenarioBlocks} result={scenarioResult} onResult={openScenario}
-            onOpenMap={mobile ? ()=>setDrawerOpen(false) : undefined} />
-          <Typography.Text type="secondary">Загрузка своих данных (в процессе)</Typography.Text>
+          {!scenarioResult && <TerritoryPanel baseline={scenarioBaseline} onBaseline={selectModel} indicators={catalog.items} disabled={!!pending} />}
+          {scenarioBaseline && <ScenarioPanel key={JSON.stringify([scenarioBaseline.id,scenarioBlocks])}
+            baseline={scenarioBaseline} blockIds={scenarioBlocks} onBlocks={setScenarioBlocks}
+            pending={pending} onPending={setPending} result={scenarioResult} onResult={openScenario}
+            state={scenarioState} onState={setScenarioState}
+            onOpenMap={mobile ? ()=>setDrawerOpen(false) : undefined} />}
+          {scenarioResult && <section ref={criteriaSection} aria-label="Критерии">
+            <ScenarioCriteriaPanel key={scenarioResult.id} result={scenarioResult} state={scenarioState}
+              layerId={criterionLayer} onLayer={setCriterionLayer}
+              onNavigate={()=>requestAnimationFrame(()=>criteriaSection.current?.scrollIntoView({block:'start'}))} />
+          </section>}
         </Space>
       </div>
     </div>
@@ -185,9 +191,9 @@ export default function App() {
         {mapCity ? <CityMap city={mapCity} indicator={mapIndicator} scenario={scenarioMap} />
           : !error && <div className="initial-state"><Spin /></div>}
       </Layout.Content>
-      {!mobile && <Layout.Sider width={560} theme="light" className="app-sidebar">{panel}</Layout.Sider>}
-      {mobile && <Drawer title="Оценки" placement="right" open={drawerOpen} onClose={()=>setDrawerOpen(false)}
-        size={560} className="mobile-sidebar">{panel}</Drawer>}
+      {!mobile && <Layout.Sider width={sidebarWidth} theme="light" className="app-sidebar">{panel}</Layout.Sider>}
+      {mobile && <Drawer forceRender title="Оценки" placement="right" open={drawerOpen} onClose={()=>setDrawerOpen(false)}
+        size={sidebarWidth} className="mobile-sidebar">{panel}</Drawer>}
     </Layout>
   </Layout>;
 }

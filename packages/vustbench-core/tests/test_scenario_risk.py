@@ -309,3 +309,13 @@ def test_equal_area_shift_and_violation_history(profile):
     assert [r["violation_change"] for r in checks] == ["persistent","new"]
     del project.environment["reference_damage"]
     assert ratings(profile, {}, original, project)["environment"]["value"] is None
+
+
+def test_social_deficit_and_loss(profile):
+    old = RiskState(support={"a": support(.8), "b": support(.4)})
+    new = RiskState(support={"a": support(.6), "b": support(.5)})
+    result = ratings(profile, {"social_groups": ["a", "b"]}, old, new)["social"]
+    assert result["value"] == pytest.approx(.2)
+    a, b = result["components"]
+    assert a["deficit"]["scenario"] == .4
+    assert b["deficit"]["scenario"] == .5 and b["value"] == 0

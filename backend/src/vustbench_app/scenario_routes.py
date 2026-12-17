@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 from threading import RLock
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -23,8 +24,10 @@ from starlette.datastructures import UploadFile
 from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.catalog import read_catalog
 from vustbench_core.datasets import fingerprint, load_city, read_geometry
-from vustbench_core.risk import spb_profile, SPB_VERSION
+from vustbench_core.risk import support_loss, spb_profile, SPB_VERSION
 from vustbench_core.indicator_links import annotate, validate_links, resolve_reference
+from vustbench_core.development import distribution
+from vustbench_core.generation import building_services, check_buildings, check_placement, generation_rules
 from vustbench_core.scenario import SCENARIO_INPUT_VERSION, replace_zones
 from vustbench_core.scenario_calculation import calculate_scenario, validate_assignment
 from vustbench_core.scenario_network import NETWORK_VERSION
@@ -45,6 +48,45 @@ VERSIONS = {name: version(name) for name in ("vustbench-app", "vustbench-core", 
 def _hash(value):
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _project_cache(directory, assignment, inputs, distances):
+    """Keep complete allocations independently of the selected display metric or run name."""
+    inventory = {}
+    for service in inputs["services"]["features"]:
+        inventory.setdefault(service["properties"]["service_type"], []).append(service)
+    buildings = [
+        {**f, "properties": {k: v for k, v in f["properties"].items() if k != "services"}}
+        for f in inputs["buildings"]["features"]
+    ]
+    folder = directory / _hash({"assignment": assignment, "network": NETWORK_VERSION,
+                                "versions": VERSIONS, "buildings": buildings, "method": "walk-objectnat-1"})
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def compute(kind, norm, calculate):
+        key = _hash([kind, inventory.get(kind, [])])
+        target = folder / f"{key}.parquet"
+        if target.is_file():
+            return pd.read_parquet(target), None
+        def reusable():
+            saved = distances(kind, norm, None) if distances else None
+            if saved is None:
+                return None
+            matrix, rows, cols = saved
+            # A generator can keep the original ID while relocating a building or a service.
+            def unchanged(axis, records):
+                changed = {str(f.get("id", f["properties"].get("id"))) for f in records}
+                return pd.Index([object() if key in changed else key for key in axis])
+            return matrix, unchanged(rows, buildings), unchanged(cols, inventory.get(kind, []))
+
+        totals, reason = calculate(reusable())
+        if totals is not None:
+            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                totals.to_parquet(tmp)
+            Path(tmp.name).replace(target)
+        return totals, reason
+
+    return compute
 
 
 def _file_signature(path):
@@ -69,6 +111,14 @@ def _graph_snapshot(signature):
 
 def _geojson(frame):
     return json.loads(frame.to_json(drop_id=True, na="null"))
+
+
+def _building_layer(frame):
+    fields = ("id", "block_id", "name", "number_of_floors", "footprint_area", "build_floor_area",
+              "is_living", "population", "geometry")
+    if "number_of_floors" not in frame and "storeys_count" in frame:
+        frame = frame.rename(columns={"storeys_count": "number_of_floors"})
+    return _geojson(frame[[key for key in fields if key in frame]])
 
 
 def _identifier(value):
@@ -220,7 +270,7 @@ def _statistics(result, blocks, definitions, profile):
             definitions[field] = definitions[f"blocks:{field}"]
     names = {"population": "Численность населения", "floor_area": "Поэтажная площадь",
              "fsi": "Коэффициент интенсивности застройки (FSI)", "green_area": "Площадь природных территорий"}
-    block_columns = {"floor_area": "build_floor_area"}
+    block_columns = {"floor_area": "build_floor_area", "indicator:16": "population"}
     layers, block_layers, indicators = [], {}, []
 
     def add_layer(identifier, name, unit, columns, bounds=None, metadata=None):
@@ -284,7 +334,14 @@ def _statistics(result, blocks, definitions, profile):
                     for support in (before_support, after_support)
                 ]
                 row["layer_id"] = add_layer(identifier, row["name"], "б.р.", sides, (0, 1))
-            group["layer_id"] = next((row["layer_id"] for row in group["components"] if row.get("layer_id")), None)
+            losses = {}
+            for key in blocks.index:
+                values = [support_loss(before_support[str(key)][part["id"]], after_support[str(key)][part["id"]])
+                          for part in group["components"]]
+                if values and None not in values:
+                    losses[key] = max(0, *values)
+            loss = pd.Series(losses, index=blocks.index, dtype=float)
+            group["layer_id"] = add_layer("social", "Снижение поддержки", "б.р.", (loss * 0, loss), (0, 1))
         elif group["id"] == "environment" and "land_take" in baseline:
             for row in group["components"]:
                 if row["id"] == "land_take":
@@ -297,6 +354,33 @@ def _statistics(result, blocks, definitions, profile):
                 row["layer_id"] = by_indicator.get(metric, {}).get("layer_id")
             group["layer_id"] = next((row["layer_id"] for row in group["components"] if row.get("layer_id")), None)
     return indicators, layers, block_layers
+
+
+def _scope_city_passport(passport, blocks, contour):
+    """Select the local part of validated city rules and block activity data."""
+    selected = set(contour)
+    rules = []
+    for rule in passport.get("rules", []):
+        if rule.get("block_ids") is None:
+            rules.append(rule)
+        else:
+            local = [key for key in rule["block_ids"] if str(key) in selected]
+            if local:
+                rules.append({**rule, "block_ids": local})
+    if "rules" in passport:
+        passport = {**passport, "rules": rules}
+    baseline = passport.get("baseline_assessment", {})
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("activities", {}), dict):
+        raise ValueError("Исходные оценки и activities должны быть объектами JSON.")
+    if "activities" in baseline:
+        activities = {}
+        for kind, data in baseline["activities"].items():
+            rows = data.get("blocks") if isinstance(data, dict) else None
+            if not isinstance(rows, dict) or not rows.keys() <= set(blocks):
+                raise ValueError(f"{kind}: неверный состав кварталов.")
+            activities[kind] = {**data, "blocks": {k: v for k, v in rows.items() if k in selected}}
+        passport = {**passport, "baseline_assessment": {**baseline, "activities": activities}}
+    return passport
 
 
 class ScenarioStore:
@@ -343,7 +427,7 @@ class ScenarioStore:
     def profile_definition(self):
         return _json(self.settings.configuration("scenario_risk.json"))
 
-    def create_assignment(self, baseline_id, block_ids):
+    def create_assignment(self, baseline_id, block_ids, generation=False, test_profile=None):
         base = self.baseline(baseline_id)
         signatures = base.inputs()
         blocks = base.blocks()
@@ -353,6 +437,35 @@ class ScenarioStore:
         profile = self.profile_definition()
         if baseline_id == "city" and "land:config" in signatures:
             profile = spb_profile(profile)
+        if test_profile:
+            if not generation or baseline_id != "city" or profile["version"] != SPB_VERSION:
+                raise ValueError("Тест сохранения парков доступен для генерации зданий в модели Петербурга.")
+            rule = _json(self.settings.configuration("park_preservation.json"))
+            if test_profile != rule["version"]:
+                raise ValueError("Неизвестная версия тестового задания.")
+            passport = {**passport, "test_profile": test_profile, "is_synthetic": True,
+                        "rules": [*passport.get("rules", []), {**rule, "block_ids": sorted(block_ids)}]}
+        if generation:
+            profile = {**profile, "disabled": [], "generation": True}
+            config = profile["management"]
+            if not isinstance(passport.get("management", {}), dict):
+                raise ValueError("Раздел management должен быть объектом.")
+            management = {**passport.get("management", {}), "social": config["social"]}
+            passport = {**passport, "generation": True, "management": management}
+            if base.synthetic:
+                management.update(config["control_example"])
+                management["areas"] = dict(free=[], built=passport["baseline_assessment"]["environment"]["natural_areas"],
+                                           excluded=[])
+                passport["horizon"] = 2
+                passport["goals"] = [dict(passport["goals"][0], scale=.5)]
+                passport["target_objects"] = [{"type": "service", "id": "project:school"}]
+            if not isinstance(passport.get("target_objects", []), list) or not all(
+                    isinstance(o, dict) for o in passport.get("target_objects", [])):
+                raise ValueError("Целевые объекты должны быть списком записей.")
+            if "weights" in management:
+                distribution(management["weights"], config["components"])
+                if not management.get("source"):
+                    raise ValueError("Укажите источник параметров оценки управления.")
         ids = passport.get("contour_block_ids")
         if ids is None:
             rows = blocks.sindex.query(union_all(selected.geometry), predicate="intersects")
@@ -361,7 +474,11 @@ class ScenarioStore:
                 or not set(selected.index) <= set(ids) or len(set(ids)) != len(ids)):
             raise ValueError("Контур оценки должен включать все выданные кварталы и уникальные ID.")
         contour = _block_selection(blocks, ids)
-        validate_assignment(profile, passport, contour.index, support)
+        if generation and not base.synthetic:
+            validate_assignment(profile, passport, blocks.index, support)
+            passport = _scope_city_passport(passport, blocks.index, contour.index)
+        else:
+            validate_assignment(profile, passport, contour.index, support)
         kinds = passport["service_types"]
         if not isinstance(kinds, list) or any(not isinstance(kind, str) or kind not in norms for kind in kinds):
             raise ValueError("Паспорт: service_types должен содержать известные типы из каталога.")
@@ -374,8 +491,28 @@ class ScenarioStore:
             "method_version": profile["version"], "support_version": support["model_version"],
             "network_version": NETWORK_VERSION, "passport": passport, "input_hashes": signatures,
         }
+        if generation:
+            source = base.settings.data_dir
+            zones, rules = None, {}
+            if base.synthetic:
+                zones, rules = scenario_demo.generation_zones(selected, base.demo()[-1])
+            elif (source / "functional_zones.geojson").exists() and (source / "land_use_rules.json").exists():
+                zones = read_geometry(source / "functional_zones.geojson", "zone").to_crs(4326)
+                rules = _json(source / "land_use_rules.json")
+            inputs["management_version"] = profile["management"]["version"]
+            inputs["generation"] = generation_rules(selected, zones, rules, norms)
         definition_store = IndicatorStore(self.settings, None, None)
         definitions = definition_store.definitions()
+        if generation:
+            for goal in passport.get("goals", []):
+                deadline = goal.get("horizon", passport.get("horizon"))
+                if deadline is not None and (type(deadline) is not int or deadline < 1):
+                    raise ValueError("Срок цели должен быть положительным целым числом периодов.")
+                ref = goal["indicator"]
+                if ref not in {"fsi", "floor_area", "population", "green_area"} and not ref.startswith("provision:"):
+                    goal["indicator"] = resolve_reference(ref, definitions)
+                if ref.startswith("provision:") and ref.split(":", 1)[1] not in norms:
+                    raise ValueError(f"Неизвестная услуга цели {ref}.")
         if profile["version"] == SPB_VERSION:
             definitions.extend(definition_store.block_definitions())
         models = {"risk": profile, "support": support, "norms": norms, "indicators": definitions}
@@ -399,10 +536,18 @@ class ScenarioStore:
             raise FileNotFoundError(identifier)
         return path
 
-    def calculate(self, assignment_id, assignment_version, name, uploaded):
+    def calculate(self, assignment_id, assignment_version, name, uploaded, keep_services=False):
         assignment = self.read_assignment(assignment_id)
         if assignment["version"] != assignment_version:
             raise ValueError("Версия задания не совпадает с версией паспорта.")
+        constraints = assignment.get("generation")
+        if constraints:
+            invalid = set(uploaded) - {"buildings", "services", "assessment"}
+            if invalid or "buildings" not in uploaded:
+                raise ValueError("Нужен GeoJSON зданий. Зоны и дороги фиксированы. Недопустимые поля: "
+                                 + ", ".join(sorted(invalid)))
+        if keep_services and (not constraints or "services" in uploaded):
+            raise ValueError("Сохранение сервисов несовместимо с загрузкой слоя или версией задания.")
         parts = {}
         for role, raw in uploaded.items():
             try:
@@ -419,11 +564,30 @@ class ScenarioStore:
         base = self.baseline(assignment["baseline_id"])
         if _hash(base.inputs()) != assignment["baseline_version"]:
             raise ValueError("Исходные данные задания изменились. Сформируйте новый паспорт.")
+        if constraints:
+            selected = _block_selection(base.blocks(), assignment["block_ids"])
+            if parts["buildings"].get("test_profile") != assignment["passport"].get("test_profile"):
+                raise ValueError("Тестовый профиль GeoJSON не совпадает с заданием.")
+            ids = parts["buildings"].get("block_ids")
+            if ids is not None and (not isinstance(ids, list) or not all(isinstance(v, str) for v in ids)
+                                    or sorted(ids) != sorted(assignment["block_ids"])):
+                raise ValueError("Кварталы в GeoJSON не совпадают с выбранными кварталами.")
+            check_buildings(parts["buildings"], selected)
+            embedded = building_services(parts["buildings"])
+            if embedded is not None:
+                if keep_services or "services" in parts:
+                    raise ValueError("Сервисы уже заданы в зданиях. Выберите один способ передачи сервисов.")
+                parts["services"] = embedded
+            if "services" in parts:
+                check_placement(parts["services"], constraints)
+            if keep_services:
+                parts["keep_services"] = True
         name = (name or "").strip() or "Сценарий"
         input_hashes = {role: hashlib.sha256(raw).hexdigest() for role, raw in uploaded.items()}
         computation = {"assignment": assignment_version, "inputs": input_hashes,
                        "network": NETWORK_VERSION, "schema": SCENARIO_INPUT_VERSION, "versions": VERSIONS,
-                       "calculation_revision": "indicator-scenario-2"}
+                       "calculation_revision": "generation-11" if constraints else "indicator-scenario-2",
+                       "keep_services": keep_services}
         scenario_version = _hash(computation)
         run_id = _hash({"scenario_version": scenario_version, "name": name})
         target = self.root / "runs" / run_id
@@ -432,7 +596,10 @@ class ScenarioStore:
                 return _json(target / "result.json")
             models = _json(self.root / "assignments" / assignment_id / "models.json")
             if models["risk"].get("lineage"):
-                for assessment in (assignment["passport"].get("baseline_assessment", {}), parts.get("assessment", {})):
+                assessments = (assignment["passport"].get("baseline_assessment", {}), parts.get("assessment", {}))
+                for assessment in assessments:
+                    if not isinstance(assessment, dict) or not isinstance(assessment.get("indicators", {}), dict):
+                        raise ValueError("Оценочные входы и indicators должны быть объектами JSON.")
                     external = assessment.get("indicators", {})
                     resolved = {}
                     for ref, row in external.items():
@@ -444,6 +611,16 @@ class ScenarioStore:
                         resolved[key] = row
                     if external:
                         assessment["indicators"] = resolved
+                    if constraints and "plan" in assessment:
+                        plan = assessment["plan"]
+                        if not isinstance(plan, dict) or not isinstance(plan.get("periods", []), list):
+                            raise ValueError("Проверьте календарный план и список периодов.")
+                        known = {row["id"] for row in models["indicators"]} | {"green_area", "population", "fsi", "floor_area"}
+                        known.update("provision:" + kind for kind in models["norms"])
+                        for period in plan.get("periods", []):
+                            metrics = period.get("indicators", {}) if isinstance(period, dict) else None
+                            if not isinstance(metrics, dict) or set(metrics) - known:
+                                raise ValueError("Для периода нужны значения по подтверждённым ID показателей.")
             city = replace(base.city(), blocks=base.blocks())
             selected = _block_selection(city.blocks, assignment["block_ids"])
             contour = _block_selection(city.blocks, assignment["contour_block_ids"])
@@ -452,12 +629,16 @@ class ScenarioStore:
                 role: ("missing" if role not in parts else "empty"
                        if parts[role].get("features") == [] else "provided") for role in ROLES
             }
+            if constraints:
+                roles.update(zones="inherited", roads="inherited")
+                if keep_services:
+                    roles["services"] = "inherited"
             requested = set(specs.get("service_types", []))
             if "goals" not in models["risk"].get("disabled", []):
                 requested.update(goal["indicator"].split(":", 1)[1] for goal in specs.get("goals", [])
                                  if goal["indicator"].startswith("provision:"))
             requested.update(kind for mode in specs.get("transport", {}).values() for kind in mode.get("target_types", []))
-            is_synthetic = assignment["is_synthetic"] or any(data.get("is_synthetic") is True for data in parts.values())
+            is_synthetic = assignment["is_synthetic"] or any(parts[role].get("is_synthetic") is True for role in uploaded)
 
             zoning = None
             source = base.settings.data_dir
@@ -472,18 +653,27 @@ class ScenarioStore:
                 waste = source / "services/landfill.geojson"
                 zoning = existing, revised, rules, read_geometry(waste, "waste") if waste.is_file() else None
 
+            block_inputs = {}
+
             def land_evaluator(buildings, aggregates, walk):
                 return land.project_land(base, selected, buildings, aggregates, walk,
-                                         scenario_version if "roads" in parts else None, **({"zones": zoning[1]} if zoning else {}))
+                                         scenario_version if "roads" in parts else None,
+                                         **({"block_inputs": block_inputs} if constraints else {}),
+                                         **({"zones": zoning[1]} if zoning else {}))
 
             with_land = assignment["method_version"] == SPB_VERSION
             services, errors = ((base.demo()[4], {}) if base.synthetic else
                                 load_baseline_services(base.settings, models["norms"], requested))
-            cached = cached_provision(base.settings) if base.identifier == "city" and not assignment["is_synthetic"] else None
+            # The preservation test changes the rule, not the original city service inventory.
+            reuse_city = base.identifier == "city" and (not assignment["is_synthetic"] or specs.get("test_profile"))
+            cached = cached_provision(base.settings) if reuse_city else None
             evaluation = calculate_scenario(
                 city, selected, contour, specs, models["risk"], models["support"], models["norms"],
                 services, base.graphs(), parts, models["indicators"],
                 cached_totals=cached, service_errors=errors, zoning=zoning,
+                project_cache=(_project_cache(self.root / "provision", assignment_version, parts,
+                                              cached_provision(base.settings, distances=True))
+                               if constraints and base.identifier == "city" and "services" in parts else None),
                 is_synthetic=is_synthetic, land_evaluator=land_evaluator if with_land else None,
             )
             indicators, layers, block_layers = _statistics(evaluation, contour, models["indicators"], models["risk"])
@@ -517,11 +707,42 @@ class ScenarioStore:
                 values = evaluation["capitalization"]
                 output["capitalization"] = values
                 output["land_blocks"] = _geojson(city.blocks.loc[values["zone_ids"], ["id", "geometry"]])
+            if constraints:
+                output["building_layers"] = {
+                    "bounds": list(selected.total_bounds),
+                    "baseline": _building_layer(evaluation["baseline_buildings"]),
+                    "scenario": _building_layer(project),
+                }
+                supplied = evaluation["project_services"]
+                if supplied is not None:
+                    service_layer = _geojson(supplied)
+                    for feature in service_layer["features"]:
+                        props = feature["properties"]
+                        props["name"] = models["norms"][props["service_type"]].get("name_ru") or props["service_type"]
+                    output["building_layers"]["services"] = service_layer
+                output["management_efficiency"] = evaluation["management_efficiency"]
+                output["estimated_service_area"] = evaluation["estimated_service_area"]
             if models["risk"].get("lineage"):
                 output["lineage"] = annotate(output, models)
             if _hash(base.inputs()) != assignment["baseline_version"]:
                 raise ValueError("Исходные данные изменились во время расчёта. Сформируйте новый паспорт.")
             target.mkdir(parents=True, exist_ok=True)
+            if constraints and (block_inputs or evaluation["block_inputs"]):
+                frames = []
+                states = ("baseline", "scenario")
+                for state in states:
+                    fields = block_inputs.get(state, pd.DataFrame(index=city.blocks.index))
+                    service_data = evaluation["block_inputs"].get(state)
+                    if service_data is not None:
+                        service_data.columns = [f"{kind}.{key}" for kind, key in service_data.columns]
+                        fields = fields.join(service_data, validate="one_to_one")
+                    frames.append(fields.assign(state=state).rename_axis("block_id").reset_index())
+                block_model = pd.concat(frames, ignore_index=True)
+                block_model["selectable"] = block_model.block_id.isin(city.blocks.index)
+                block_model.to_parquet(target / "block-inputs.parquet", index=False)
+                output["block_model"] = {"blocks": int(block_model.block_id.nunique()),
+                                         "selectable_blocks": len(city.blocks), "states": list(states),
+                                         "url": f"/api/scenarios/{run_id}/block-inputs"}
             _save(target / "inputs.json", parts)
             _save(target / "result.json", output)
             return output
@@ -547,6 +768,8 @@ class ScenarioStore:
 
 class AssignmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    generation: bool = False
+    test_profile: Literal["park-preservation-1"] | None = None
     baseline_id: str = Field(min_length=1, max_length=64)
     block_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1)
 
@@ -572,7 +795,9 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
             "id": identifier, "name": group["name"], "unit": profile["unit"], "scale": profile["scale"],
             "value": None, "status": "disabled" if identifier in profile.get("disabled", []) else "missing", "components": [],
         } for identifier, group in profile["groups"].items()]
-        return {"criteria": criteria, "method_version": profile["version"]}
+        return {"criteria": criteria, "method_version": profile["version"],
+                "management_efficiency": {k: profile.get("management", {}).get(k)
+                                          for k in ("name", "version", "scale", "direction")}}
 
     @app.get("/api/scenario-baselines", tags=["scenarios"])
     def baselines():
@@ -590,7 +815,7 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
     def create_assignment(body: AssignmentRequest):
         if len(set(body.block_ids)) != len(body.block_ids):
             raise HTTPException(422, "В задании повторяются ID кварталов.")
-        return resolve(store.create_assignment, body.baseline_id, body.block_ids)
+        return resolve(store.create_assignment, body.baseline_id, body.block_ids, body.generation, body.test_profile)
 
     @app.get("/api/scenario-assignments/{identifier}", tags=["scenarios"])
     def assignment(identifier: str, download: bool = False):
@@ -611,7 +836,7 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
             raise HTTPException(422, "Некорректный размер запроса.") from error
         if length > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "Размер файлов превышает 512 МБ.")
-        async with request.form(max_files=len(ROLES), max_fields=3, max_part_size=4096) as form:
+        async with request.form(max_files=len(ROLES), max_fields=4, max_part_size=4096) as form:
             uploaded, fields, size = {}, {}, 0
             for key, value in form.multi_items():
                 if key in ROLES and isinstance(value, UploadFile) and key not in uploaded:
@@ -619,14 +844,16 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
                     if size > MAX_UPLOAD_BYTES:
                         raise HTTPException(413, "Размер файлов превышает 512 МБ.")
                     uploaded[key] = await value.read()
-                elif key in {"assignment_id", "assignment_version", "name"} and isinstance(value, str) and key not in fields:
+                elif key in {"assignment_id", "assignment_version", "name", "keep_services"} and isinstance(value, str) and key not in fields:
                     fields[key] = value
                 else:
                     raise HTTPException(422, f"Неверное или повторяющееся поле «{key}».")
             if not fields.get("assignment_id") or not fields.get("assignment_version") or len(fields.get("name", "")) > 100:
                 raise HTTPException(422, "Нужны ID и версия задания. Название может содержать до 100 символов.")
+        if fields.get("keep_services", "false") not in {"true", "false"}:
+            raise HTTPException(422, "Некорректное значение keep_services.")
         return await run_in_threadpool(resolve, store.calculate, fields["assignment_id"], fields["assignment_version"],
-                                       fields.get("name"), uploaded)
+                                       fields.get("name"), uploaded, fields.get("keep_services") == "true")
 
     @app.get("/api/scenarios/{identifier}", tags=["scenarios"])
     def result(identifier: str, download: bool = False):
@@ -634,6 +861,13 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
         if download:
             return FileResponse(path, media_type="application/json", filename=f"vustbench-{identifier}.json")
         return FileResponse(path, media_type="application/json")
+
+    @app.get("/api/scenarios/{identifier}/block-inputs", tags=["scenarios"])
+    def block_inputs(identifier: str):
+        path = resolve(store.result_file, identifier).with_name("block-inputs.parquet")
+        if not path.is_file():
+            raise HTTPException(404, "В этом расчёте нет поквартальной модели.")
+        return FileResponse(path, filename=f"block-inputs-{identifier}.parquet")
 
     @app.get("/api/scenarios/{identifier}/layers/blocks", tags=["scenarios"])
     def layer(identifier: str, metric: str, state: Literal["baseline", "scenario", "delta"] = "scenario",

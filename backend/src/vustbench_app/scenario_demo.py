@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Point, Polygon, box, mapping
 from vustbench_core.datasets import CityDataset
 from vustbench_core.scenario import as_frame, import_buildings
 
-VERSION = "demo-scenario-2"
+VERSION = "demo-scenario-3"
 BLOCK = "block:4524"
 NEIGHBOUR = "block:4528"
 NAME = "Контрольный пример (синтетический)"
@@ -177,10 +177,10 @@ def social_model():
     return {"model_version": VERSION, "source": SOURCE, "nodes": list(nodes.values())}, groups
 
 
-def _retained_green(geometry):
+def _retained_green(geometry, fraction=.9):
     west, south, east, north = geometry.bounds
     low, high = west, east
-    target = geometry.area * .9
+    target = geometry.area * fraction
     for _ in range(45):
         middle = (low + high) / 2
         retained = geometry.intersection(box(west - 1, south - 1, middle, north + 1))
@@ -211,7 +211,7 @@ def example(source_blocks):
     })
     support, groups = social_model()
     norms = {
-        kind: {"name": kind, "name_ru": label, "demand": 1000, "accessibility": 30,
+        kind: {"name": kind, "name_ru": label, "land_use": ["residential", "business"], "demand": 1000, "accessibility": 30,
                "units": [{"capacity": 100}], "source": SOURCE}
         for kind, (label, _, _) in KINDS.items()
     }
@@ -259,7 +259,7 @@ def example(source_blocks):
         "aggregates": {"blocks": [{"block_id": selected, "population": 20, "build_floor_area": 6 * footprint}],
                        "units": {"population": "чел.", "build_floor_area": "м²"}},
         "services": collection(
-            layout.feature(f"project:{kind}", layout.point(17, 2), service_type=kind, capacity=capacity)
+            layout.feature(f"project:{kind}", layout.point(17, 2), service_type=kind, capacity=capacity, area=1)
             for kind, (_, _, capacity) in KINDS.items() if kind != "school"
         ),
         "roads": collection((
@@ -268,10 +268,26 @@ def example(source_blocks):
             for idx, (a, b, times) in enumerate(road_segments(True))
         ), replacement="full"),
         "assessment": {
+            "plan": {"source": SOURCE, "changes": [mapping(layout.wgs(_retained_green(entire, .4)))],
+                     "periods": [{"period": 1, "events": ["Ввод жилых домов"], "effect": 2},
+                                 {"period": 2, "events": ["Проверка обеспеченности"], "effect": 0}]},
             "environment": {"natural_areas": [green_scenario], "green_areas": [green_scenario],
                             "expected_damage": 30, "reference_damage": 100, "damage_unit": "условная единица",
                             "source": SOURCE},
-            "finance": {"cost": 120, "cash_flows": [-120, 130], "source": SOURCE},
+            "finance": {"cost": 120, "cash_flows": [-120, 130], "capex": [120, 0], "opex": [0, 0], "revenue": [0, 130], "source": SOURCE},
         },
     }
     return source, passport, support, norms, source_services, files
+
+
+def generation_zones(selected, files):
+    """Фрагмент вокруг контрольных услуг разрешает их, остальная часть нужна для проверки отказа."""
+    from shapely.geometry import shape
+
+    crs = selected.estimate_utm_crs()
+    point = shape(files["services"]["features"][0]["geometry"])
+    area = selected.to_crs(crs).geometry.union_all()
+    inner = gpd.GeoSeries([point], crs=4326).to_crs(crs).buffer(1).iloc[0]
+    zones = gpd.GeoDataFrame({"functional_zone": ["Т3Ж1", "ТП1"]},
+                             geometry=[inner, area.difference(inner)], crs=crs).to_crs(4326)
+    return zones, {"Т3Ж1": "RESIDENTIAL", "ТП1": "INDUSTRIAL"}

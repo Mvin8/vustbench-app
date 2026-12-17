@@ -1,19 +1,49 @@
-import { Card, Space, Tag, Typography } from 'antd';
-import type { City, Indicator } from './api';
+import { useEffect, useState } from 'react';
+import { Alert, Button, Card, Select, Space, Typography } from 'antd';
+import { api, errorMessage, isAbort } from './api';
+import type { Indicator, ScenarioBaseline } from './api';
 
 interface Props {
-  city?: City;
+  baseline?: ScenarioBaseline;
+  onBaseline: (baseline: ScenarioBaseline) => void;
   indicators: Indicator[];
+  disabled: boolean;
 }
 
-export default function TerritoryPanel({city, indicators}: Props) {
-  const calculated = indicators.filter(item => item.value !== null).length;
+export default function TerritoryPanel({baseline, onBaseline, indicators, disabled}: Props) {
+  const [models, setModels] = useState<ScenarioBaseline[]>([]);
+  const [error, setError] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError(undefined);
+    api.scenarioBaselines(controller.signal).then(({items}) => {
+      if (controller.signal.aborted) return;
+      const cities = items.filter(item => item.id !== 'demo');
+      setModels(cities);
+      if (!cities.length) setError('Нет доступных моделей города.');
+    }).catch(reason => {if (!isAbort(reason)) setError(errorMessage(reason));});
+    return () => controller.abort();
+  }, [retry]);
 
-  return <Card size="small" title={city?.name ?? 'Санкт-Петербург'}>
+  useEffect(() => {
+    if (baseline) return;
+    const initial = models.find(item => item.id === 'city') ?? models[0];
+    if (initial) onBaseline(initial);
+  }, [models, baseline, onBaseline]);
+
+  return <Card size="small" title={<label htmlFor="scenario-baseline">Модель города</label>}>
     <Space orientation="vertical" className="full-width">
-      <Tag color="blue">Набор по умолчанию</Tag>
-      {indicators.some(item => item.is_synthetic) && <Typography.Text>Городские данные с синтетическим дополнением</Typography.Text>}
-      <Typography.Text>Рассчитано показателей {calculated} из {indicators.length}</Typography.Text>
+      <Select id="scenario-baseline" className="full-width" placeholder="Выберите модель города"
+        loading={!models.length && !error} disabled={disabled} value={baseline?.id}
+        options={models.map(item => ({value: item.id, label: item.name, model: item}))}
+        onChange={(_, option) => {if (option && !Array.isArray(option)) onBaseline(option.model);}} />
+      {error && <Alert type="error" title={error}
+        action={<Button size="small" onClick={()=>setRetry(value=>value+1)}>Повторить</Button>} />}
+      {baseline?.id === 'city' && !!indicators.length && <>
+        {indicators.some(item => item.is_synthetic) && <Typography.Text>Часть данных синтетическая</Typography.Text>}
+        <Typography.Text>Доступно {indicators.filter(item => item.value !== null).length} из {indicators.length} показателей</Typography.Text>
+      </>}
     </Space>
   </Card>;
 }

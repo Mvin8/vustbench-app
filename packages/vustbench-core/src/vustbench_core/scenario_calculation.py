@@ -9,12 +9,13 @@ from shapely import union_all
 
 from .building_inputs import ESTIMATE_COUNTS, estimated_mask, prepare_buildings
 from .city_statistics import density_statistics
+from .management import evaluate_management, financial_metrics
 from .risk import SPB_VERSION, RiskState, evaluate_risks, validate_passport
 from .scenario import (
     QUANTITIES, as_frame, block_quantities, collection, combine_buildings, feature_parts, geometry,
-    import_aggregates, import_buildings, import_services, number, replace_services,
+    import_aggregates, import_buildings, import_services, membership, number, replace_services,
 )
-from .scenario_network import replace_roads, travel_comparison
+from .scenario_network import replace_roads, travel_comparison, walking_access
 from .scenario_provision import service_provision, support_profiles
 
 
@@ -83,17 +84,23 @@ def _environment(data, metric_crs):
 def _assessment(raw, metric_crs):
     if not isinstance(raw, dict):
         raise ValueError("Оценочные входы должны быть объектом JSON.")
-    known = {"environment", "finance", "indicators", "assignment_id", "assignment_version", "baseline_version", "is_synthetic"}
+    known = {"activities", "plan", "environment", "finance", "indicators", "assignment_id", "assignment_version", "baseline_version", "is_synthetic"}
     if set(raw) - known:
         raise ValueError(f"Неизвестный раздел оценочных входов: {', '.join(sorted(set(raw) - known))}.")
-    for section in ("environment", "finance", "indicators"):
+    for section in ("environment", "finance", "indicators", "activities", "plan"):
         if not isinstance(raw.get(section, {}), dict):
             raise ValueError(f"{section}: ожидается объект JSON.")
     values = raw.get("indicators", {})
     for key, row in values.items():
         if not isinstance(row, dict) or _scalar(row.get("value")) is None or not row.get("unit") or not row.get("source"):
             raise ValueError(f"Показатель {key}: нужны численное значение, единица и источник.")
-    return _environment(raw.get("environment", {}), metric_crs), raw.get("finance", {}), values
+    env = _environment(raw.get("environment", {}), metric_crs)
+    if "damage_parts" in env:
+        parts = env["damage_parts"]
+        if not isinstance(parts, dict) or set(parts) != {"project", "neighbors"} or "expected_damage" in env:
+            raise ValueError("Задайте единый ущерб или две непересекающиеся части проекта и соседей.")
+        env["expected_damage"] = sum(number(v, "Ущерб") for v in parts.values())
+    return env, raw.get("finance", {}), values
 
 
 def _legal_rows(frame, area_ids):
@@ -144,9 +151,29 @@ def _transport(before, after, baseline_graphs, scenario_graphs, before_services,
     return result
 
 
+def park_overlap(existing, project, parks, contour, crs, *, per_building=None):
+    """Report new footprint on mapped parks only, not the total loss of natural areas."""
+    if (parks is None or parks.empty or project is None or contour.area <= 0
+            or any(not buildings.geom_type.isin(["Polygon", "MultiPolygon"]).all()
+                   for buildings in (existing, project))):
+        return None
+    local = parks.iloc[parks.sindex.query(union_all(project.to_crs(parks.crs).geometry), predicate="intersects")]
+    if not local.geom_type.isin(["Polygon", "MultiPolygon"]).all():
+        return None
+    old = union_all(existing.to_crs(crs).geometry)
+    footprints = project.to_crs(crs).geometry
+    available = union_all(local.to_crs(crs).geometry).intersection(contour)
+    if per_building is not None:
+        per_building.update(footprints.intersection(available.difference(old)).area.to_dict())
+    overlap = union_all(footprints).intersection(available)
+    added = float(overlap.difference(old).area)
+    return {"project_m2": float(overlap.area), "new_m2": added, "contour_m2": float(contour.area),
+            "share": added / contour.area}
+
+
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
                        baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
-                       cached_totals=None, service_errors=None, zoning=None):
+                       cached_totals=None, service_errors=None, zoning=None, project_cache=None):
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -165,13 +192,25 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     if inherit:
         after = before.copy()
     removed = [] if inherit else before.index[before.block_id.isin(selected.index)]
-    supplemental = import_services(inputs["services"], selected, project, norms) if "services" in inputs else None
+    keep_services = inputs.get("keep_services", False)
+    if keep_services:
+        for layer in baseline_services.values():
+            if layer is None or "building_id" not in layer:
+                continue
+            linked = layer.loc[layer.building_id.astype(str).isin(removed)]
+            for sid, service in linked.iterrows():
+                bid = str(service.building_id)
+                if bid not in project.index or not before.at[bid, "geometry"].equals(project.at[bid, "geometry"]):
+                    raise ValueError(f"Сервис {sid}: здание {bid} удалено или перемещено. Передайте слой сервисов.")
+    supplemental = import_services(inputs["services"], selected, project, norms,
+                                   strict=profile.get("generation", False)) if "services" in inputs else None
     after_services = {
         kind: replace_services(layer, supplemental.loc[supplemental.service_type.eq(kind)] if supplemental is not None else None,
                                selected, removed)
         for kind, layer in baseline_services.items() if layer is not None
     }
-    availability = after_services if supplemental is not None else (baseline_services if inherit else dict.fromkeys(after_services))
+    availability = after_services if supplemental is not None else (
+        baseline_services if inherit or keep_services else dict.fromkeys(after_services))
     requested = set(passport.get("service_types", norms))
     if "goals" not in profile.get("disabled", []):
         requested.update(goal["indicator"].split(":", 1)[1] for goal in passport.get("goals", [])
@@ -182,6 +221,7 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     all_city = set(contour_index) == set(blocks.index)
     scope = None if all_city else contour_index
     values = []
+    block_inputs = {}
     for buildings, layers, graphs, raw, aggregate in [
         (before, baseline_services, baseline_graphs, passport.get("baseline_assessment", {}), None),
         (after, availability, scenario_graphs, inputs.get("assessment", {}), aggregates),
@@ -194,14 +234,38 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                 buildings.loc[buildings.block_id.isin(contour_index)], metric_crs, selected.index if is_project else (),
             )
         measures = block_quantities(observations, contour, metric_crs, aggregate, compare=is_project and detailed)
+        counts_by_kind = {}
         service_totals, service_blocks, reasons = service_provision(
             buildings, layers, needed_norms, graphs.get("walk"), scope, contour_index,
             cached_totals=None if is_project else cached_totals, service_errors=service_errors,
+            project_cache=project_cache if is_project else None, block_inputs=counts_by_kind,
             missing_reason="Для агрегатов нет координат проектных зданий." if aggregates_only else None,
         )
-        support, support_blocks = support_profiles(support_model, support_ids, service_totals, service_blocks, contour_index, reasons)
+        if counts_by_kind and profile.get("generation"):
+            for kind, counts in counts_by_kind.items():
+                layer = layers[kind]
+                local = layer.capacity.groupby(membership(layer, blocks)).agg(["size", "sum"])
+                facts = counts.reindex(blocks.index, fill_value=0)
+                facts["facilities"] = local["size"].reindex(blocks.index, fill_value=0)
+                facts["capacity"] = local["sum"].reindex(blocks.index, fill_value=0)
+                counts_by_kind[kind] = facts
         env, finance, indicators = _assessment(raw, metric_crs)
+        if profile.get("generation") and "cash_flows" not in finance and "capex" in finance:
+            computed = financial_metrics(finance, passport.get("finance", {}))
+            if computed.get("flows"):
+                finance = dict(finance, cash_flows=computed["flows"])
+        support, support_blocks = support_profiles(support_model, support_ids, service_totals, service_blocks, contour_index,
+                                                    reasons, raw.get("activities"), passport.get("support_limits"),
+                                                    city_counts=counts_by_kind if profile.get("generation") else None)
+        if counts_by_kind and profile.get("generation"):
+            block_inputs["scenario" if is_project else "baseline"] = pd.concat(counts_by_kind, axis=1)
         indicators = dict(indicators)
+
+        if "goals" not in profile.get("disabled", []):
+            for kind, total in service_totals.items():
+                indicators["provision:" + kind] = {
+                    "value": total["supplied"] / total["demand"] if total["demand"] else None,
+                    "source": "Обеспеченность по спросу", "unit": "б.р.", **total}
 
         def put(identifier, value, unit, source, reason=None, **extra):
             indicators[identifier] = {"value": value, "unit": unit, "source": source, "reason": reason, **extra}
@@ -319,6 +383,12 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                 from .city_estimates import pressure
                 impact = pressure(contour_geometry, zones, zoning[3].to_crs(metric_crs))
                 put("indicator:14", impact["value"], "%", impact["details"]["basis"], is_estimated=True)
+        if profile.get("generation"):
+            indicators["indicator:16"] = indicators["population"]
+            for row in indicator_definitions:
+                if row["id"].startswith("indicator:"):
+                    indicators.setdefault(row["id"], dict(value=None, unit=row["unit"], source="Каталог показателей",
+                                                          reason="Нет расчёта или прогноза для этого контура."))
         risk_state = RiskState(indicators=indicators, support=support, buildings=_legal_rows(legal, contour_index),
                                environment=env, finance=finance,
                                missing_building_blocks=set(selected.index) if aggregates_only else set())
@@ -330,17 +400,69 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     transport = _transport(before_origins, after_origins, baseline_graphs, scenario_graphs,
                            baseline_services, availability, passport, detailed)
     capitalization = land_evaluator(after, aggregates, scenario_graphs.get("walk")) if land_evaluator else None
+    checks = profile.get("partial_checks")
+    parks = None
+    if profile.get("generation") and checks and recover_areas:
+        preservation = passport.get("test_profile") == "park-preservation-1"
+        areas = {} if preservation else None
+        parks = park_overlap(before.loc[removed], project, baseline_services.get(checks["parks"]),
+                             contour_geometry, metric_crs, per_building=areas)
+        if parks is not None:
+            # Compare the selected block separately from the larger assessment contour.
+            area = float(union_all(selected.to_crs(metric_crs).geometry).area)
+            parks.update(project_area_m2=area, project_share=parks["new_m2"] / area)
+        if preservation:
+            if parks is None:
+                raise ValueError("Для теста нужны полигональные контуры зданий и исходных парков.")
+            for row in left[0].buildings:
+                row["new_park_m2"] = 0.0
+            for row in right[0].buildings:
+                row["new_park_m2"] = areas.get(row["id"])
     criteria = evaluate_risks(profile, passport, left[0], right[0], transport, contour_geometry,
                               is_synthetic=is_synthetic, capitalization=capitalization)
+    efficiency = None
+    if profile.get("generation"):
+        if checks and recover_areas:
+            # Partial observations must never replace a missing mandatory input in (47).
+            missing = {row["id"]: row for row in criteria if row["value"] is None}
+            if "social" in missing:
+                group = missing["social"]
+                known = [r["value"] for r in group["components"] if r["value"] is not None]
+                if known:
+                    group["observed_loss"] = {"maximum": max(known), "groups": len(known)}
+            if "environment" in missing and not any(r["value"] is not None for r in missing["environment"]["components"]):
+                missing["environment"]["parks"] = parks
+            if "transport" in missing and not passport.get("transport"):
+                access = walking_access(baseline_graphs.get("walk"), before_origins, baseline_services,
+                                        availability, needed_norms)
+                if access:
+                    missing["transport"]["walk_access"] = {**access, "source": checks["walk"]}
+        plan = inputs.get("assessment", {}).get("plan", {})
+        targets = {str(o["id"]) for o in passport.get("target_objects", []) if o.get("type") == "service"}
+        services = [item for frame in availability.values() if frame is not None
+                    for item in frame.loc[frame.index.isin(targets)].to_dict("records")] if targets else []
+        efficiency = evaluate_management(passport, criteria, plan, contour_geometry, metric_crs,
+                                         right[0], services, is_synthetic)
+        definition = profile["management"]
+        efficiency.update(name=definition["name"], version=definition["version"], contour_block_ids=list(contour_index))
+        for part in efficiency["components"]:
+            part["name"] = definition["components"][part["id"]]
     if all("natural_areas" in state.environment for state in (left[0], right[0])):
         old, new = (union_all(state.environment["natural_areas"]).intersection(contour_geometry) for state in (left[0], right[0]))
         right[1]["land_take"] = metric_blocks.intersection(old.difference(new)).area
         left[1]["land_take"] = 0.0
     return {
-        "capitalization": capitalization, "criteria": criteria, "records": [left[0], right[0]], "measures": [left[1], right[1]],
+        "management_efficiency": efficiency, "capitalization": capitalization, "criteria": criteria, "records": [left[0], right[0]], "measures": [left[1], right[1]],
         "support_blocks": [left[2], right[2]], "service_totals": [left[3], right[3]],
         "service_reasons": [left[4], right[4]], "transport": transport,
+        "baseline_buildings": before.loc[removed] if profile.get("generation") else None,
         "project_buildings": project,
+        "project_services": supplemental,
+        "block_inputs": block_inputs,
+        "estimated_service_area": (
+            supplemental.loc[supplemental.area_estimated, ["id", "area"]].to_dict("records")
+            if supplemental is not None and not supplemental.empty and supplemental.area_estimated.any() else []
+        ),
         "estimated_service_capacity": (
             supplemental.loc[supplemental.capacity_estimated, ["id", "service_type", "capacity", "capacity_source"]].to_dict("records")
             if supplemental is not None and not supplemental.empty else []

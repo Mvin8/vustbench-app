@@ -56,8 +56,9 @@ export default function CityMap({ city, indicator, scenario }: Props) {
   const maxFitZoom = scenario ? 17 : 12;
   const baselineId = scenario?.kind === 'assignment' ? scenario.baselineId : undefined;
   const blockIds = scenario?.kind === 'assignment' ? scenario.selected : undefined;
-  const resultId = scenario?.kind === 'result' ? scenario.resultId : undefined;
-  const metricId = scenario?.kind === 'result' ? scenario.metricId : undefined;
+  const blockValues = scenario?.kind === 'result' ? scenario.values : undefined;
+  const buildings = scenario?.kind === 'result' ? scenario.buildings : undefined;
+  const projectBlocks = scenario?.kind === 'result' ? scenario.blocks : undefined;
   const scenarioState = scenario?.kind === 'result' ? scenario.state : undefined;
 
   useEffect(() => {scenarioRef.current = scenario;}, [scenario]);
@@ -80,6 +81,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
             blocks: {type: 'geojson', data: empty},
             buildings: {type: 'geojson', data: empty},
             services: {type: 'geojson', data: empty},
+            original: {type: 'geojson', data: empty},
           },
           layers: [
             {id: 'background', type: 'background', paint: {'background-color': '#f0f2f5'}},
@@ -88,10 +90,15 @@ export default function CityMap({ city, indicator, scenario }: Props) {
             }},
             {id: 'blocks-fill', type: 'fill', source: 'blocks', maxzoom: detailZoom,
               paint: {'fill-color': '#91caff', 'fill-opacity': 0.65, 'fill-outline-color': '#ffffff'}},
+            {id: 'project-outline', type: 'line', source: 'blocks', layout: {visibility:'none'},
+              paint: {'line-color': '#0958d9', 'line-width': 2}},
             {id: 'buildings-fill', type: 'fill', source: 'buildings', minzoom: detailZoom,
               paint: {'fill-color': '#4096ff', 'fill-opacity': 0.8}},
             {id: 'buildings-points', type: 'circle', source: 'buildings', minzoom: detailZoom,
               filter: ['==', ['geometry-type'], 'Point'], paint: {'circle-radius': 3, 'circle-color': '#4096ff'}},
+            {id: 'original-outline', type: 'line', source: 'original', paint: {
+              'line-color': '#874d00', 'line-width': 2, 'line-dasharray': [3, 2],
+            }},
             {id: 'services-circles', type: 'circle', source: 'services', paint: {
               'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 2, 12, 4, 17, 7],
               'circle-color': '#722ed1', 'circle-stroke-width': 1, 'circle-stroke-color': '#ffffff',
@@ -146,15 +153,21 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     const blockColor: maplibregl.ExpressionSpecification | string = blockIds?.length
       ? ['match', ['to-string', ['get', 'id']], blockIds, '#0958d9', '#91caff'] : color;
     map.setPaintProperty('blocks-fill', 'fill-color', blockColor);
-    map.setPaintProperty('buildings-fill', 'fill-color', color);
-    map.setPaintProperty('buildings-points', 'circle-color', color);
+    const buildingColor = buildings ? (scenarioState === 'baseline' ? '#595959' : '#0958d9') : color;
+    map.setLayoutProperty('project-outline', 'visibility', projectBlocks ? 'visible' : 'none');
+    map.setPaintProperty('blocks-fill', 'fill-opacity', buildings && !blockValues ? 0.3 : 0.65);
+    map.setPaintProperty('buildings-fill', 'fill-color', buildingColor);
+    map.setPaintProperty('buildings-fill', 'fill-opacity', buildings && blockValues ? 0.48 : 0.8);
+    map.setPaintProperty('buildings-fill', 'fill-outline-color', buildings ? '#ffffff' : color);
+    map.setPaintProperty('buildings-points', 'circle-color', buildingColor);
     map.setPaintProperty('services-circles', 'circle-color', view?.layer === 'services' ? color : '#722ed1');
     const primary = scenario ? 'blocks' : view?.layer ?? 'buildings';
     const overview = view ? (view.overview_layer ?? view.layer) : 'blocks';
     for (const [layer, source] of [['blocks-fill', 'blocks'], ['buildings-fill', 'buildings'], ['buildings-points', 'buildings']] as const) {
-      map.setLayerZoomRange(layer, source === overview ? 0 : detailZoom, source === primary ? 24 : detailZoom);
+      if (buildings) map.setLayerZoomRange(layer, 0, 24);
+      else map.setLayerZoomRange(layer, source === overview ? 0 : detailZoom, source === primary ? 24 : detailZoom);
     }
-  }, [readyMap, viewKey, scenario?.kind, blockIds]);
+  }, [readyMap, viewKey, scenario?.kind, blockIds, buildings, scenarioState, blockValues, projectBlocks]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -163,7 +176,29 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     let controller: AbortController | undefined;
     let requestId = 0;
     setSelection(undefined);
-    for (const source of ['blocks', 'buildings', 'services']) setData(map, source, empty);
+    for (const source of ['blocks', 'buildings', 'services', 'original']) setData(map, source, empty);
+    if (buildings) {
+      setData(map, 'buildings', scenarioState === 'baseline' ? buildings.baseline : buildings.scenario);
+      if (scenarioState === 'delta') setData(map, 'original', buildings.baseline);
+      if (!blockValues && scenarioState !== 'baseline' && buildings.services) setData(map, 'services', buildings.services);
+    }
+    if (projectBlocks && scenarioState) {
+      // Draw only the assignment geometry, even when the calculation includes neighbours.
+      setData(map, 'blocks', blockValues ? {
+        ...projectBlocks,
+        features: projectBlocks.features.map(feature => {
+          const row = blockValues[String(feature.properties.id ?? feature.id)];
+          return {...feature, properties: {
+            ...feature.properties, value: row?.[scenarioState] ?? null,
+            is_estimated: row?.estimated?.[scenarioState] ?? false,
+          }};
+        }),
+      } : projectBlocks);
+      setError(undefined);
+      setTruncated(false);
+      setLoading(false);
+      return;
+    }
     const load = async () => {
       controller?.abort();
       controller = new AbortController();
@@ -177,12 +212,10 @@ export default function CityMap({ city, indicator, scenario }: Props) {
       });
       setLoading(true);
       try {
-        const names: LayerName[] = baselineId || resultId ? ['blocks'] : [...new Set([layer, ...(view?.overlays ?? [])])];
+        const names: LayerName[] = baselineId ? ['blocks'] : [...new Set([layer, ...(view?.overlays ?? [])])];
         const responses = await Promise.all(names.map(name => {
           const signal = controller!.signal;
           if (baselineId) return api.scenarioBlocks(baselineId, params, signal);
-          if (resultId && metricId && scenarioState) return api.scenarioLayer(resultId, metricId, scenarioState, params, signal);
-          if (resultId) return empty;
           if (!view || !indicator) return api.layer(name, params, signal);
           return api.indicatorLayer(indicator.id, name, params, signal);
         }));
@@ -202,7 +235,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     };
     map.on('moveend', schedule); schedule();
     return () => {clearTimeout(timer); controller?.abort(); ++requestId; map.off('moveend', schedule);};
-  }, [readyMap, indicator?.id, indicator?.run_id, viewKey, retry, baselineId, resultId, metricId, scenarioState]);
+  }, [readyMap, indicator?.id, indicator?.run_id, viewKey, retry, baselineId, blockValues, scenarioState, buildings, projectBlocks]);
 
   const properties = selection?.properties;
   return <div className="city-map">
@@ -211,7 +244,6 @@ export default function CityMap({ city, indicator, scenario }: Props) {
       {indicator && view && <Card size="small">
         <Space orientation="vertical" size="small">
           <Typography.Text strong>{metricTitle(indicator)}</Typography.Text>
-          {indicator.details?.basis && <Typography.Text type="secondary">{indicator.details.basis}</Typography.Text>}
           {scenarioState && <Typography.Text type="secondary">{scenarioStates.find(item => item.value === scenarioState)?.label}</Typography.Text>}
           {(provenance || indicator.is_estimated) && <Space wrap>
             {provenance && <Tag color="gold">{provenance}</Tag>}
@@ -223,9 +255,17 @@ export default function CityMap({ city, indicator, scenario }: Props) {
               const prefix = view.capped && index === view.colors.length - 1 ? '≥ ' : '';
               return <Badge key={index} color={color} text={prefix + metric(value, indicator)} />;
             })}
-            {(resultId || view.missing) && <Badge color="#bfbfbf" text="Нет данных" />}
+            {(projectBlocks || view.missing) && <Badge color="#bfbfbf" text="Нет данных" />}
             {loading && <Spin size="small" />}
           </Space>
+        </Space>
+      </Card>}
+      {buildings && !blockValues && <Card size="small">
+        <Space orientation="vertical" size="small">
+          {scenarioState !== 'scenario' && <Badge color={scenarioState==='delta' ? '#874d00' : '#595959'} text="Исходная застройка" />}
+          {scenarioState !== 'baseline' && <Badge color="#0958d9" text="Проектная застройка" />}
+          {scenarioState !== 'baseline' && !!buildings.services?.features.length &&
+            <Badge color="#722ed1" text={`Сервисы проекта · ${buildings.services.features.length}`} />}
         </Space>
       </Card>}
       {baselineId && <Card size="small"><Space>Выбрано кварталов {blockIds?.length ?? 0}{loading && <Spin size="small" />}</Space></Card>}
@@ -245,13 +285,25 @@ export default function CityMap({ city, indicator, scenario }: Props) {
               value={metric(properties[view.field], indicator)} />
             {properties.is_estimated === true && <Tag color="gold">Оценочное значение</Tag>}
           </Flex>}
+        {selection.kind === 'buildings' && buildings && <>
+          {typeof properties.name === 'string' && <Typography.Text strong>{properties.name}</Typography.Text>}
+          <MapDetail label="Этажность" value={number(properties.number_of_floors, 1)} />
+          <MapDetail label="Площадь застройки, м²" value={number(properties.footprint_area, 1)} />
+          <MapDetail label="Поэтажная площадь, м²" value={number(properties.build_floor_area, 1)} />
+          {scenarioState !== 'baseline' && buildings.services?.features
+            .filter(f=>f.properties.building_id===properties.id)
+            .map(({properties:p})=><MapDetail key={String(p.id)} label={String(p.name)}
+              value={`${number(p.area, 1)} м² · вместимость ${number(p.capacity)}`} />)}
+        </>}
         {selection.kind === 'blocks' && properties.id !== undefined &&
           <MapDetail label="Квартал" value={String(properties.id)} />}
         {view?.field !== 'population' && typeof properties.population === 'number' &&
           <MapDetail label="Население" value={number(properties.population)} />}
         {selection.kind === 'services' && <>
+          {typeof properties.name === 'string' && <Typography.Text strong>{properties.name}</Typography.Text>}
+          {typeof properties.area === 'number' && <MapDetail label="Площадь, м²" value={number(properties.area, 1)} />}
           <MapDetail label="Вместимость" value={number(properties.capacity)} />
-          <MapDetail label="Загрузка" value={number(properties.service_load)} />
+          {properties.service_load != null && <MapDetail label="Загрузка" value={number(properties.service_load)} />}
           {properties.capacity_estimated === true && <Tag color="gold">Оценочная вместимость</Tag>}
         </>}
       </Flex>

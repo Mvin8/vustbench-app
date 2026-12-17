@@ -98,11 +98,10 @@ export interface ScenarioAssignment {
   baseline_version: string;
   is_synthetic: boolean;
   blocks: LayerData;
+  generation?: {zones: LayerData};
   contour: Geometry;
 }
 
-export type ScenarioFile = 'buildings' | 'aggregates' | 'services' | 'roads' | 'zones' | 'assessment';
-export type ScenarioFiles = Partial<Record<ScenarioFile, File>>;
 export type ComparedValue = number | string | boolean | null;
 
 interface ScenarioComparison {
@@ -132,6 +131,16 @@ export interface TravelStats {
 }
 
 export interface RiskComponent extends ScenarioComparison {
+  coverage?: {comparable:number; total:number};
+  achieved?: boolean;
+  service?: string;
+  indicator?: string;
+  criterion_path?: string[];
+  damage_parts?: Record<string, number>;
+  available_m2?: number;
+  changed_m2?: number;
+  deficit?: Record<string, number | null>;
+  settlement?: Record<string, string | null>;
   change_pct?: number | null;
   value?: number | null;
   baseline_value?: number | null;
@@ -167,6 +176,9 @@ export interface RiskGroup extends RiskComponent {
   components: RiskComponent[];
   admissibility?: string;
   admissibility_label?: string;
+  observed_loss?: {maximum:number; groups:number};
+  parks?: {share:number; new_m2:number; project_m2:number; contour_m2:number; project_share?:number; project_area_m2?:number} | null;
+  walk_access?: {baseline:number; scenario:number; loss:number; types:string[]; residents:number; source:string};
 }
 
 export interface ScenarioLayer {
@@ -179,15 +191,33 @@ export interface ScenarioLayer {
   precision?: number;
 }
 
+export interface ManagementEfficiency {
+  name: string;
+  score: number | null;
+  value: number | null;
+  reason?: string;
+  forced: boolean;
+  components: RiskComponent[];
+  checks: {id:string; actual:number|null; limit:number|null; unit?:string; sign:string; status:string}[];
+  changes: {components?: RiskComponent[]};
+  calendar: {deadlines?: {id:string; name:string; deadline:number; first_reached:number|null; achieved:boolean|null}[];
+    periods?: {period:number; events:string[]; objects?:string[]; effect:number; cumulative:number}[]; first_reached?: Record<string,number>};
+  finance: {values:Record<string,number|null>; reasons:Record<string,string>; currency?:string; metric?:string; source?:string; price_basis?:string; rate?:number; discounted?:number[]; flows?:number[]};
+  target_objects: {id:string; present:boolean; differences:string[]}[];
+}
+
 export interface ScenarioResult {
+  building_layers?: {bounds: City['bounds']; baseline: LayerData; scenario: LayerData; services?: LayerData};
+  block_layers: Record<string, Record<string, Record<ScenarioState, number|null> & {
+    estimated?: Partial<Record<ScenarioState, boolean>>;
+  }>>;
+  passport: {block_ids:string[]; blocks:LayerData};
+  service_norms?: Record<string, {threshold_minutes:number; demand_per_1000:number; source:string}>;
+  service_totals?: Record<'baseline'|'scenario',Record<string, {demand:number; supplied:number}>>;
+  management_efficiency?: ManagementEfficiency;
   id: string;
   name: string;
   is_synthetic: boolean;
-  assignment_id: string;
-  assignment_version: string;
-  baseline_version: string;
-  scenario_version: string;
-  method_version: string;
   city: City;
   criteria: RiskGroup[];
   layers: ScenarioLayer[];
@@ -201,12 +231,12 @@ export type ScenarioMap = {
   onToggle: (id: string) => void;
 } | {
   kind: 'result';
-  resultId: string;
-  metricId: string;
+  buildings?: ScenarioResult['building_layers'];
+  blocks: LayerData;
+  values?: ScenarioResult['block_layers'][string];
   state: ScenarioState;
 };
 
-export const assignmentDownload = (id: string) => `/api/scenario-assignments/${encodeURIComponent(id)}?download=true`;
 export const scenarioDownload = (id: string) => `/api/scenarios/${encodeURIComponent(id)}?download=true`;
 
 export class ApiError extends Error {
@@ -239,7 +269,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   city: (signal?: AbortSignal) => request<City>('/city', {signal}),
   indicators: (signal?: AbortSignal) => request<CityIndicators>('/indicators', {signal}),
-  riskProfile: (signal: AbortSignal) => request<Pick<ScenarioResult, 'criteria' | 'method_version'>>('/risk-profile', {signal}),
   indicatorLayer: (id: string, layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/indicators/${encodeURIComponent(id)}/layers/${layer}?${params}`, {signal}),
   layer: (layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
@@ -247,28 +276,16 @@ export const api = {
   scenarioBaselines: (signal: AbortSignal) => request<{items: ScenarioBaseline[]}>('/scenario-baselines', {signal}),
   scenarioBlocks: (baseline: string, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/scenario-baselines/${encodeURIComponent(baseline)}/blocks?${params}`, {signal}),
-  createAssignment: (baseline: string, blockIds: string[]) =>
+  createAssignment: (baseline: string, blockIds: string[], testProfile?:string) =>
     request<ScenarioAssignment>('/scenario-assignments', {method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({baseline_id: baseline, block_ids: blockIds})}),
-  createScenario: (assignment: ScenarioAssignment, name: string, files: ScenarioFiles) => {
+      body: JSON.stringify({baseline_id: baseline, block_ids: blockIds, generation: true, test_profile:testProfile})}),
+  createScenario: (assignment: ScenarioAssignment, name: string, buildings: File) => {
     const body = new FormData();
     body.append('assignment_id', assignment.id);
     body.append('assignment_version', assignment.version);
-    if (name) body.append('name', name);
-    for (const [role, file] of Object.entries(files)) if (file) body.append(role, file);
+    body.append('name', name);
+    body.append('buildings', buildings);
     return request<ScenarioResult>('/scenarios', {method: 'POST', body});
-  },
-  scenarioLayer: (id: string, metric: string, state: ScenarioState, params: URLSearchParams, signal: AbortSignal) => {
-    const query = new URLSearchParams(params);
-    query.set('metric', metric);
-    query.set('state', state);
-    return request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/blocks?${query}`, {signal});
-  },
-  scenarioExample: async (role: ScenarioFile) => {
-    const response = await fetch(`/api/scenario-baselines/demo/example/${role}`);
-    if (!response.ok) throw new ApiError(`Файл контрольного примера недоступен (${response.status})`, response.status);
-    const extension = role === 'aggregates' || role === 'assessment' ? 'json' : 'geojson';
-    return new File([await response.blob()], `${role}.${extension}`, {type: 'application/json'});
   },
 };
 

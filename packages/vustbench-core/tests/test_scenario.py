@@ -150,3 +150,19 @@ def test_spb_import_reads_city_field_names(blocks):
     assert frame.at["city", "population"] == frame.at["city", "living_area"] == 0
     assert frame.at["city", "field_sources"]["footprint_area"] == "properties.building_area"
     assert not frame.at["city", "estimated_floor_area_count"]
+
+
+def test_generation_recovery(blocks):
+    from vustbench_core.generation import check_buildings
+
+    data = collection(*(building(Point(500003, 6600010), identifier, population=pop, number_of_floors=2.5,
+                                footprint_area=100, build_floor_area=None)
+                        for identifier, pop in zip("abc", (4, None, None))))
+    check_buildings(data, blocks)
+    result = import_buildings(data, blocks, 32636,
+                              {"population_total": 11, "population_weights": {"b": 2, "c": 1}})
+    assert result.population.tolist() == [4, 5, 2]
+    assert result.build_floor_area.tolist() == [250] * 3
+    data["features"][0]["properties"]["population"] = None
+    result = import_buildings(data, blocks, 32636, {"living_m2_per_person": 30})
+    assert result.population.iloc[0] == 6

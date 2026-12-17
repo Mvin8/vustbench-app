@@ -235,7 +235,7 @@ def _goals(definition, passport, baseline, scenario):
             goal["id"], spec, before, after, raw=deviation(after), original_raw=deviation(before),
             reason="Нет сопоставимого значения показателя на горизонте задания.",
             normalization={"type": direction, "threshold": threshold, "scale": scale, "horizon": horizon},
-            indicator=goal["indicator"], source=goal["source"],
+            indicator=goal["indicator"], source=goal["source"], achieved=deviation(after) <= 0 if after is not None else None,
             input_sources={key: metric.get("source") for key, metric in zip(("baseline", "scenario"), metrics)},
             is_synthetic=goal.get("is_synthetic", False) or any(metric.get("is_synthetic", False) for metric in metrics),
         ))
@@ -259,13 +259,20 @@ def _profile_components(before, after):
     return results
 
 
+def support_loss(old, new):
+    before, after = _share(old.get("value")), _share(new.get("value"))
+    if before is None or after is None or old.get("composition") is None or old["composition"] != new.get("composition"):
+        return None
+    return before - after
+
+
 def _social(definition, passport, baseline, scenario):
     rows = []
     for identifier in passport.get("social_groups", []):
         old, new = baseline.support.get(identifier, {}), scenario.support.get(identifier, {})
         before, after = _share(old.get("value")), _share(new.get("value"))
         composition = old.get("composition")
-        loss = before - after if before is not None and after is not None and composition is not None and composition == new.get("composition") else None
+        loss = support_loss(old, new)
         details = [state.get("details", []) for state in (old, new)]
         rows.append(_component(
             identifier, {**definition, "name": new.get("name", old.get("name", identifier))}, before, after,
@@ -277,6 +284,9 @@ def _social(definition, passport, baseline, scenario):
             operation="k_sd", source=new.get("source", old.get("source", definition["source"])),
             coverage={"baseline": old.get("coverage"), "scenario": new.get("coverage")},
             composition={"baseline": composition, "scenario": new.get("composition")},
+            deficit={"baseline": 1 - before if before is not None else None,
+                     "scenario": 1 - after if after is not None else None},
+            settlement={"baseline": old.get("settlement"), "scenario": new.get("settlement")},
             components=_profile_components(*details),
         ))
     before = 0 if rows and all(row["baseline_value"] is not None for row in rows) else None
@@ -300,7 +310,10 @@ def _environment(inputs, baseline, scenario, contour):
         take_source = new.get("source")
     damage_unit = new.get("damage_unit")
     units_match = damage_unit and damage_unit == new.get("reference_damage_unit", damage_unit)
-    damage = _number(new.get("expected_damage")) if new.get("source") and units_match else None
+    same_period = new.get("period") == new.get("reference_period", new.get("period"))
+    damage = _number(new.get("expected_damage")) if new.get("source") and units_match and same_period else None
+    if damage is not None and damage < 0:
+        damage = None
     reference = _number(new.get("reference_damage"))
     ratios = territory_effects(take, area, damage, reference)
     is_synthetic = new.get("is_synthetic", False)
@@ -317,7 +330,7 @@ def _environment(inputs, baseline, scenario, contour):
             raw=ratios["ked"], original_raw=0 if ratios["ked"] is not None else None,
             reason="Нужны дополнительный ущерб, источник и положительная база в сопоставимых единицах.",
             normalization={"numerator": damage, "denominator": reference, "unit": new.get("damage_unit")},
-            source=new.get("source"), is_synthetic=is_synthetic,
+            source=new.get("source"), damage_parts=new.get("damage_parts"), is_synthetic=is_synthetic,
         ),
     ]
     return _summary(rows, "Отсутствуют экологические входы."), rows, {}

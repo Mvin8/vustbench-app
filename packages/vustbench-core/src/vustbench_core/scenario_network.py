@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from math import isfinite
+from tempfile import TemporaryFile
 from typing import Any
 
 import geopandas as gpd
@@ -18,6 +19,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import substring
 
 MODES = ("walk", "car")
+ROUTE_BATCH_PAIRS = 8_000_000
 NETWORK_VERSION = "scenario-network-v1"
 STITCH_TOLERANCE_M = 0.1
 CONNECTOR_SPEED_M_PER_MIN = 5000 / 60
@@ -256,6 +258,72 @@ def _geometry_stack(first: gpd.GeoSeries, second: gpd.GeoSeries) -> gpd.GeoSerie
     return gpd.GeoSeries(pd.concat([first, second.to_crs(first.crs)], ignore_index=True), crs=first.crs)
 
 
+def sparse_travel_times(graph, origins, destinations, cutoff):
+    """Keep the original axes, including unreachable rows and explicit zero costs."""
+    from scipy import sparse
+
+    points = _geometry_stack(origins.geometry, destinations.geometry)
+    projected, mapping = _project_points(graph, points, CONNECTOR_SPEED_M_PER_MIN, None)
+    left = mapping.loc[mapping.index < len(origins)]
+    right = mapping.loc[mapping.index >= len(origins)]
+    size = (len(origins), len(destinations))
+    if left.empty or right.empty:
+        return sparse.csc_matrix(size, dtype=np.float32)
+    batch_size = max(1, ROUTE_BATCH_PAIRS // len(right))
+    batches = iduedu.iter_od_matrix(
+        projected, gdf_origins=left.to_frame("graph_node_id"), gdf_destinations=right.to_frame("graph_node_id"),
+        weight="time_min", distance_format="sparse", cutoff=cutoff, max_workers=1, batch_size=batch_size,
+    )
+    if len(left) <= batch_size:
+        matrix = next(batches)
+    else:
+        # Keep only one routing batch in RAM. Preserve explicit zero-cost pairs in CSR.
+        with TemporaryFile() as values, TemporaryFile() as columns:
+            offsets = [0]
+            for batch in batches:
+                batch = batch.tocsr()
+                batch.data.astype(np.float32, copy=False).tofile(values)
+                batch.indices.astype(np.int32, copy=False).tofile(columns)
+                offsets.extend((batch.indptr[1:].astype(np.int64) + offsets[-1]).tolist())
+                del batch
+            values.seek(0)
+            columns.seek(0)
+            matrix = sparse.csr_matrix((np.fromfile(values, np.float32), np.fromfile(columns, np.int32),
+                                        offsets), shape=(len(left), len(right)))
+    del batches
+    if left.index.equals(pd.RangeIndex(size[0])) and right.index.equals(pd.RangeIndex(size[0], sum(size))):
+        return matrix.tocsc()
+    coo = matrix.tocoo()
+    return sparse.csc_matrix((coo.data, (left.index.to_numpy()[coo.row],
+                                         right.index.to_numpy()[coo.col] - size[0])), shape=size)
+
+
+def project_travel_times(graph, origins, destinations, cutoff, saved):
+    """Reuse only unmodified pairs on the same walk graph. Reallocate all demand afterwards."""
+    from scipy import sparse
+
+    matrix, old_origins, old_destinations = saved
+    oi = old_origins.get_indexer(origins.index)
+    di = old_destinations.get_indexer(destinations.index)
+    # Changes are appended after retained features; newly active demand can also be interleaved.
+    known, added = np.flatnonzero(oi >= 0), np.flatnonzero(oi < 0)
+    kept, extra = np.flatnonzero(di >= 0), np.flatnonzero(di < 0)
+    if not len(known) or not len(kept):
+        return sparse_travel_times(graph, origins, destinations, cutoff)
+    retained = matrix
+    if not np.array_equal(oi[known], np.arange(matrix.shape[0])):
+        retained = retained[oi[known], :]
+    if not np.array_equal(di[kept], np.arange(matrix.shape[1])):
+        retained = retained[:, di[kept]]
+    if len(added):
+        new = sparse_travel_times(graph, origins.iloc[added], destinations.iloc[kept], cutoff)
+        retained = sparse.vstack([retained, new], format="csr")[np.argsort(np.r_[known, added])]
+    if len(extra):
+        new = sparse_travel_times(graph, origins, destinations.iloc[extra], cutoff)
+        retained = sparse.hstack([retained, new], format="csc")[:, np.argsort(np.r_[kept, extra])]
+    return retained.tocsc()
+
+
 def distance_matrix(
     graph: UrbanGraph,
     origins: gpd.GeoDataFrame,
@@ -411,6 +479,28 @@ def _nearest_times(
                 reverse=True, output="distances", distance_format="dense",
             )
     return times
+
+
+def walking_access(graph, buildings, baseline, scenario, norms):
+    """Compare nearest services at the same occupied addresses, separately from capacity."""
+    if graph is None or buildings.population.isna().any():
+        return None
+    homes = buildings.loc[buildings.population.gt(0)]
+    if homes.empty:
+        return None
+    kinds = sorted(k for k in norms if baseline.get(k) is not None and scenario.get(k) is not None
+                   and not baseline[k].geometry.equals(scenario[k].geometry))
+    if not kinds:
+        return None
+    thresholds = np.array([norms[k]["accessibility"] for k in kinds], dtype=float)
+    weights = homes.population.to_numpy(dtype=float)
+    result = {"types": kinds, "residents": int(weights.sum())}
+    for state, layers in (("baseline", baseline), ("scenario", scenario)):
+        targets = pd.concat([layers[k][["geometry"]].assign(target_type=k) for k in kinds], ignore_index=True)
+        times = _nearest_times({"walk": graph}, "walk", {}, homes.geometry, targets, kinds, [])
+        result[state] = float((weights @ (times <= thresholds)).sum() / (weights.sum() * len(kinds)))
+    result["loss"] = max(0.0, result["baseline"] - result["scenario"])
+    return result
 
 
 def _weights(points: gpd.GeoDataFrame, label: str) -> np.ndarray:

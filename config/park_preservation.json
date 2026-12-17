@@ -1,0 +1,12 @@
+{
+  "id": "park-preservation-1",
+  "name": "Сохранение парковых участков",
+  "field": "new_park_m2",
+  "unit": "м²",
+  "operator": "max",
+  "limit": 0,
+  "version": "park-preservation-1",
+  "mandatory": true,
+  "is_synthetic": true,
+  "source": "Условие синтетического задания. Новые здания не занимают ранее свободную площадь из слоя services/park.geojson. Это тестовое ограничение, а не норма Санкт-Петербурга."
+}

@@ -224,7 +224,7 @@ def _numbers(series):
     return {str(k): float(v) if pd.notna(v) else None for k, v in series.items()}
 
 
-def project_land(base, selected, buildings, aggregates, walk, road_version, *, zones=None):
+def project_land(base, selected, buildings, aggregates, walk, road_version, *, zones=None, block_inputs=None):
     """Reuse the city weights' spatial context, even for one selected block."""
     settings = base.settings
     blocks = base.blocks()
@@ -248,6 +248,8 @@ def project_land(base, selected, buildings, aggregates, walk, road_version, *, z
                           network_version=network["version"])
         for label, frame in (("baseline", before), ("scenario", after)):
             comparison[label + "_reasons"] = frame.reason.loc[zone].dropna().to_dict()
+            if block_inputs is not None:
+                block_inputs[label] = pd.DataFrame(frame.drop(columns="geometry"))
     except Exception as error:
         # A missing optional model or a broken network must not suppress the other five groups.
         logger.exception("Land prediction unavailable")

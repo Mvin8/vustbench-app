@@ -38,6 +38,9 @@ def evaluate_support(nodes: list[dict[str, Any]], inputs: dict[str, pd.Series], 
             if ((value.dropna() < 0) | (value.dropna() > 1)).any() or np.isinf(value).any():
                 raise ValueError("Service support must be finite and within [0, 1], or NaN")
             available = value.notna().astype(float)
+        elif operation == "activity":
+            value = inputs.get(node["activity"], pd.Series(np.nan, index=index)).reindex(index).astype(float)
+            available = value.notna().astype(float)
         elif operation == "unavailable":
             value, available = pd.Series(np.nan, index=index), pd.Series(0.0, index=index)
         elif operation in {"weighted_mean", "k_sd"}:

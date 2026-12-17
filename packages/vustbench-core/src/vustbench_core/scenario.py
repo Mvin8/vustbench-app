@@ -269,12 +269,17 @@ def combine_buildings(baseline, blocks, selected, project):
     return source, gpd.GeoDataFrame(pd.concat([outside, project]), geometry="geometry", crs=4326)
 
 
-def import_services(layer, selected, buildings, norms):
+def import_services(layer, selected, buildings, norms, *, strict=False):
     boundary = union_all(selected.geometry)
     rows = []
+    occupied = {}
+    seen = set()
     for pos, feature in enumerate(collection(layer, "Сервисы"), start=1):
         identifier, props = feature_parts(feature, pos, "Сервис")
         identifier = identifier if identifier is not None else f"project-service:{pos}"
+        if identifier in seen:
+            raise ValueError(f"Сервис {identifier}: повтор id.")
+        seen.add(identifier)
         kind = props.get("service_type")
         if not isinstance(kind, str) or kind not in norms:
             raise ValueError(f"Сервис {identifier}, service_type: тип отсутствует в нормативном каталоге.")
@@ -284,12 +289,30 @@ def import_services(layer, selected, buildings, norms):
         linked = props.get("building_id")
         if linked is not None and (buildings is None or str(linked) not in buildings.index):
             raise ValueError(f"Сервис {identifier}, building_id: нет проектного здания с таким id.")
+        area_estimated = strict and props.get("area") is None
+        if strict:
+            if area_estimated and geom.geom_type != "Point":
+                props = dict(props, area=float(gpd.GeoSeries([geom], crs=4326).to_crs(selected.estimate_utm_crs()).area.iloc[0]))
+            area = number(props.get("area"), f"Сервис {identifier}, area", positive=True)
+            if linked is not None:
+                bid = str(linked)
+                if not buildings.at[bid, "geometry"].covers(geom):
+                    raise ValueError(f"Сервис {identifier}: геометрия вне здания {bid}.")
+                occupied[bid] = occupied.get(bid, 0) + area
+                available = buildings.at[bid, "non_living_area"]
+                if pd.isna(available):
+                    available = buildings.at[bid, "build_floor_area"]
+                if occupied[bid] > available + 1e-6:
+                    raise ValueError(f"Сервис {identifier}: площадь сервисов превышает нежилую площадь здания {bid}.")
+                props = dict(props, building_id=bid)
         capacity = props.get("capacity")
         if capacity is not None:
-            capacity = number(capacity, f"Сервис {identifier}, capacity", integer=True)
-        capacity, estimated = normalize_capacity(capacity, fallback_capacity(norms[kind]) if capacity is None else 0, identity=identifier)
+            capacity = number(capacity, f"Сервис {identifier}, capacity", integer=True, positive=strict)
+        capacity, estimated = normalize_capacity(capacity, fallback_capacity(norms[kind]) if capacity is None else 0,
+                                                  identity=identifier)
         rows.append({**props, "id": identifier, "service_type": kind, "capacity": capacity,
                      "capacity_estimated": estimated, "capacity_source": CAPACITY_POLICY if estimated else "supplied",
+                     "area_estimated": area_estimated,
                      "geometry": geom})
     result = as_frame(rows, ("service_type", "capacity", "building_id"))
     result["block_id"] = membership(result, selected)

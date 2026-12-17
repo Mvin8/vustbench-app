@@ -68,3 +68,26 @@ def test_cycles_rejected():
     nodes=[{'id':'x','operation':'weighted_mean','dependencies':[{'id':'x'}]}]
     with pytest.raises(ValueError,match='Cyclic'):
         evaluate_support(nodes,{},pd.Index(['a']))
+
+
+def test_real_profiles_and_activities():
+    import json
+    from pathlib import Path
+    from vustbench_core.scenario_provision import support_profiles
+
+    model = json.loads((Path(__file__).parents[3] / "config/social_support.json").read_text())
+    ids = [row['id'] for row in model['nodes'] if row['operation'] == 'k_sd']
+    assert len(set(ids)) == 7
+    assert len({r['id'] for r in model['groups_table9'] if r['status']}) == 34
+    assert {r['id'] for r in model['appendix2'] if r['status']} == {
+        d['id'] for n in model['nodes'] if n['id'] in ids for d in n['dependencies']}
+    assert len(model['appendix2']) == 28
+    totals = {n['service']: dict(demand=1, supplied=1) for n in model['nodes'] if 'service' in n}
+    blocks = {k: pd.Series([1.], index=['b']) for k in totals}
+    inputs = {k: dict(method="ratio", version="1", source="test", blocks={'b': dict(demand=2, supplied=2)})
+              for k in ('jobs', 'business')}
+    profiles, _ = support_profiles(model, ids, totals, blocks, pd.Index(['b']), {}, inputs, [.2, .8])
+    assert all(p['value'] == 1 and p['settlement'] for p in profiles.values())
+    del inputs['jobs']
+    profiles, _ = support_profiles(model, ids, totals, blocks, pd.Index(['b']), {}, inputs)
+    assert profiles['ksd:workers']['value'] is None

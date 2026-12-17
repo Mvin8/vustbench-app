@@ -7,7 +7,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import geopandas as gpd
 import pytest
-from shapely.geometry import box
+from shapely import union_all
+from shapely.geometry import box, shape
 
 from vustbench_core.scenario import QUANTITIES
 from vustbench_core.risk import SPB_VERSION
@@ -54,6 +55,78 @@ def test_land_layers_use_area_weighting_and_relative_changes():
     assert values["land_change_pct"]["one"]["delta"] == 100
     assert values[group["layer_id"]]["two"]["delta"] == -30
     assert set(values) == {layer["id"] for layer in layers} == set(land.LAND_LAYERS)
+
+
+@pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")
+def test_admiralty_buildings_fit_business_zone():
+    project = json.loads((CONFIG.parent / "frontend/public/admiralty.geojson").read_text())
+    assert project["is_synthetic"] and project["block_ids"] == ["block:4528"]
+    with TestClient(create_app(Settings.from_env())) as client:
+        response = client.post("/api/scenario-assignments", json={
+            "baseline_id": "city", "block_ids": project["block_ids"], "generation": True,
+        })
+        response.raise_for_status()
+        zones = response.json()["generation"]["zones"]["features"]
+    business = union_all([
+        shape(zone["geometry"]) for zone in zones
+        if zone["properties"]["functional_zone"] == "ТД2" and zone["properties"]["land_use"] == "business"
+    ])
+    from vustbench_core.generation import building_services, check_placement
+
+    check_placement(building_services(project), response.json()["generation"])
+    catalog = {row["name"]: row for row in json.loads((Settings.from_env().data_dir / "bn_service_types.json").read_text())}
+    buildings = []
+    for feature in project["features"]:
+        footprint = shape(feature["geometry"])
+        assert not feature["properties"]["is_living"]
+        assert footprint.is_valid and footprint.area > 0 and business.covers(footprint)
+        assert all(footprint.disjoint(other) for other in buildings)
+        props = feature["properties"]
+        assert props["non_living_area"] == props["build_floor_area"] == pytest.approx(
+            props["footprint_area"] * props["number_of_floors"])
+        service, = props["services"]
+        assert footprint.covers(shape(service["geometry"])) and service["area"] <= props["non_living_area"]
+        norm = catalog[service["service_type"]]
+        assert "business" in norm["land_use"]
+        assert any(unit["capacity"] == service["capacity"] and unit["build_floor_area"] == service["area"]
+                   for unit in norm["units"])
+        buildings.append(footprint)
+    assert len(buildings) == 12
+    assert max(f["properties"]["number_of_floors"] for f in project["features"]) == 5
+
+
+@pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")
+def test_warehouse_preservation_stress_case():
+    from vustbench_core.generation import building_services, check_buildings, check_placement
+
+    path = CONFIG.parent / "frontend/public/warehouses-4671.geojson"
+    project = json.loads(path.read_bytes())
+    assert project["is_synthetic"] and project["block_ids"] == ["block:4671"]
+    with TestClient(create_app(Settings.from_env())) as client:
+        body = {"baseline_id": "city", "block_ids": project["block_ids"], "generation": True}
+        normal = client.post("/api/scenario-assignments", json=body).json()
+        task = client.post("/api/scenario-assignments", json={**body, "test_profile": project["test_profile"]}).json()
+        assert normal["id"] != task["id"] and task["is_synthetic"]
+        assert "test_profile" not in normal["passport"]
+        blocks = gpd.GeoDataFrame.from_features(task["blocks"], crs=4326)
+        check_buildings(project, blocks)
+        check_placement(building_services(project), task["generation"])
+        zones = union_all([shape(f["geometry"]) for f in task["generation"]["zones"]["features"]
+                           if f["properties"]["functional_zone"] == "ТК1"])
+        buildings = [shape(f["geometry"]) for f in project["features"]]
+        assert len(buildings) == 20 and all(zones.covers(g) for g in buildings)
+        assert all(g.disjoint(other) for i, g in enumerate(buildings) for other in buildings[:i])
+        response = client.post("/api/scenarios", data={
+            "assignment_id": task["id"], "assignment_version": task["version"],
+            "name": "Квартал 4671 · складская застройка",
+        }, files={"buildings": (path.name, path.read_bytes(), "application/geo+json")})
+        assert response.status_code == 201, response.text
+        groups = {r["id"]: r for r in response.json()["criteria"]}
+        assert groups["legal"]["value"] == 1
+        assert groups["legal"]["counts"]["scenario"]["violated"] == 20
+        parks = groups["environment"]["parks"]
+        assert 0.8 < parks["project_share"] < 1 and parks["share"] < parks["project_share"]
+        assert groups["environment"]["value"] is None
 
 
 @pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")

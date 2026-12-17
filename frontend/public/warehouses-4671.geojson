@@ -1,0 +1,1342 @@
+{
+  "type": "FeatureCollection",
+  "is_synthetic": true,
+  "test_profile": "park-preservation-1",
+  "block_ids": [
+    "block:4671"
+  ],
+  "features": [
+    {
+      "type": "Feature",
+      "id": "stress-4671-01",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.245478582250204,
+              59.939570730272486
+            ],
+            [
+              30.245231904121916,
+              59.93956677957913
+            ],
+            [
+              30.24461435540455,
+              59.939417113161284
+            ],
+            [
+              30.244566049853677,
+              59.939458158748934
+            ],
+            [
+              30.24408056722323,
+              59.93936725535787
+            ],
+            [
+              30.243614907342053,
+              59.93974483040997
+            ],
+            [
+              30.246692476120366,
+              59.940630371004445
+            ],
+            [
+              30.247862304819215,
+              59.93960676939371
+            ],
+            [
+              30.246255376132055,
+              59.939144411092364
+            ],
+            [
+              30.24584859485549,
+              59.93948539713778
+            ],
+            [
+              30.245478582250204,
+              59.939570730272486
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 1",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 19376.923653,
+        "build_floor_area": 19376.923653,
+        "living_area": 0,
+        "non_living_area": 19376.923653,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-01",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.246176095153626,
+                59.940187600707205
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-02",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.245451370100486,
+              59.94171625873978
+            ],
+            [
+              30.24662127596061,
+              59.94069266882505
+            ],
+            [
+              30.24353955065049,
+              59.93980593155526
+            ],
+            [
+              30.242301348713724,
+              59.940809858607665
+            ],
+            [
+              30.245451370100486,
+              59.94171625873978
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 2",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 26389.521585,
+        "build_floor_area": 26389.521585,
+        "living_area": 0,
+        "non_living_area": 26389.521585,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-02",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.244463961252904,
+                59.94075126371636
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-03",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.240984883854882,
+              59.94187406108009
+            ],
+            [
+              30.24421018221511,
+              59.94280213406585
+            ],
+            [
+              30.24538016524432,
+              59.94177855584855
+            ],
+            [
+              30.242225987153038,
+              59.94087095895964
+            ],
+            [
+              30.240984883854882,
+              59.94187406108009
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 3",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 27014.549903,
+        "build_floor_area": 27014.549903,
+        "living_area": 0,
+        "non_living_area": 27014.549903,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-03",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.24318477448068,
+                59.94182630846432
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-04",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.242968912456,
+              59.94388799698106
+            ],
+            [
+              30.24413897266209,
+              59.94286443046262
+            ],
+            [
+              30.240909246774795,
+              59.94193508275343
+            ],
+            [
+              30.239666437765322,
+              59.942937703980945
+            ],
+            [
+              30.242968912456,
+              59.94388799698106
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 4",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 27660.701639,
+        "build_floor_area": 27660.701639,
+        "living_area": 0,
+        "non_living_area": 27660.701639,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-04",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.241904471820156,
+                59.94290106722178
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-05",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.238574494051825,
+              59.94388664604901
+            ],
+            [
+              30.241763800489878,
+              59.944942148656885
+            ],
+            [
+              30.2428976982056,
+              59.9439502926658
+            ],
+            [
+              30.239590795804254,
+              59.9429987248553
+            ],
+            [
+              30.238574494051825,
+              59.94388664604901
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 5",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 25723.957116,
+        "build_floor_area": 25723.957116,
+        "living_area": 0,
+        "non_living_area": 25723.957116,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-05",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.241298026959967,
+                59.94444622066134
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-06",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.24681663883752,
+              59.940666095138084
+            ],
+            [
+              30.250124380281484,
+              59.94161772852556
+            ],
+            [
+              30.251294139638517,
+              59.940594096109905
+            ],
+            [
+              30.247986465027928,
+              59.93964249241281
+            ],
+            [
+              30.24681663883752,
+              59.940666095138084
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 6",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-06",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.24905539100989,
+                59.940630095623995
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-07",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.24557553547875,
+              59.9417519840559
+            ],
+            [
+              30.24888334782364,
+              59.94270364894296
+            ],
+            [
+              30.25005318434198,
+              59.9416800282211
+            ],
+            [
+              30.246745438830423,
+              59.94072839302654
+            ],
+            [
+              30.24557553547875,
+              59.9417519840559
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 7",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-07",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.247814361681282,
+                59.9417160061385
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-08",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.244334350254494,
+              59.942837860564495
+            ],
+            [
+              30.24764223350028,
+              59.94378955695339
+            ],
+            [
+              30.248812147187735,
+              59.94276594792676
+            ],
+            [
+              30.245504330775255,
+              59.94181428123249
+            ],
+            [
+              30.244334350254494,
+              59.942837860564495
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 8",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-08",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.246573250491082,
+                59.94280190424563
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-09",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.243093083156484,
+              59.943923724662355
+            ],
+            [
+              30.24640103730313,
+              59.944875452555316
+            ],
+            [
+              30.247571028167503,
+              59.943851855225326
+            ],
+            [
+              30.244263140854127,
+              59.9429001570291
+            ],
+            [
+              30.243093083156484,
+              59.943923724662355
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 9",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-09",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.245332057431,
+                59.943887789943844
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-10",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.243522579030373,
+              59.945490316014855
+            ],
+            [
+              30.243721637022308,
+              59.945506635411164
+            ],
+            [
+              30.244386288149805,
+              59.9456334112905
+            ],
+            [
+              30.244549357485038,
+              59.945683770676645
+            ],
+            [
+              30.244836364608325,
+              59.94574931500342
+            ],
+            [
+              30.244984042619777,
+              59.94580844323991
+            ],
+            [
+              30.245129143469995,
+              59.945884959237645
+            ],
+            [
+              30.24521643305828,
+              59.945911758708576
+            ],
+            [
+              30.24632982727298,
+              59.94493775011535
+            ],
+            [
+              30.243021869058758,
+              59.94398602041493
+            ],
+            [
+              30.241883905021247,
+              59.9449814364374
+            ],
+            [
+              30.242902177258713,
+              59.94531181653679
+            ],
+            [
+              30.243522579030373,
+              59.945490316014855
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 10",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 27057.011713,
+        "build_floor_area": 27057.011713,
+        "living_area": 0,
+        "non_living_area": 27057.011713,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-10",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.244106867232016,
+                59.94495959327638
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-11",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.250248550445257,
+              59.94165344947443
+            ],
+            [
+              30.253556490264238,
+              59.942604998015725
+            ],
+            [
+              30.25472618025983,
+              59.941581334796346
+            ],
+            [
+              30.251418307293136,
+              59.940629815944284
+            ],
+            [
+              30.250248550445257,
+              59.94165344947443
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 11",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-11",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.252487367127472,
+                59.941617392135385
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-12",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.249007520649275,
+              59.942739371074275
+            ],
+            [
+              30.252315531389268,
+              59.94369095111389
+            ],
+            [
+              30.253485298546195,
+              59.9426672995861
+            ],
+            [
+              30.25017735465846,
+              59.94171574923781
+            ],
+            [
+              30.249007520649275,
+              59.942739371074275
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 12",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-12",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.251246411371703,
+                59.94270333533019
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-13",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.247766408987786,
+              59.94382528026718
+            ],
+            [
+              30.25107449064873,
+              59.94477689180741
+            ],
+            [
+              30.25224433497482,
+              59.94375325197263
+            ],
+            [
+              30.248936320166088,
+              59.94280167012588
+            ],
+            [
+              30.247766408987786,
+              59.94382528026718
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 13",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-13",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.250005373754313,
+                59.94378926611991
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-14",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.246525215452493,
+              59.94491117705169
+            ],
+            [
+              30.24983336803437,
+              59.94586282009476
+            ],
+            [
+              30.251003289537405,
+              59.94483919195445
+            ],
+            [
+              30.247695203807712,
+              59.94388757860697
+            ],
+            [
+              30.246525215452493,
+              59.94491117705169
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 14",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 28013.212979,
+        "build_floor_area": 28013.212979,
+        "living_area": 0,
+        "non_living_area": 28013.212979,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-14",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.24876425426701,
+                59.94487518450307
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-15",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.245351224901555,
+              59.9459477922705
+            ],
+            [
+              30.24585180042166,
+              59.946099284585635
+            ],
+            [
+              30.246193009576846,
+              59.94621539946446
+            ],
+            [
+              30.246518398715327,
+              59.94630314837663
+            ],
+            [
+              30.246874340533086,
+              59.94641665099966
+            ],
+            [
+              30.24698366806313,
+              59.946479376042205
+            ],
+            [
+              30.24715832001947,
+              59.94653627992067
+            ],
+            [
+              30.248592163537875,
+              59.946948735974445
+            ],
+            [
+              30.249762162225675,
+              59.945925119530024
+            ],
+            [
+              30.246454005575053,
+              59.944973474679564
+            ],
+            [
+              30.245351224901555,
+              59.9459477922705
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 15",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 27442.311957,
+        "build_floor_area": 27442.311957,
+        "living_area": 0,
+        "non_living_area": 27442.311957,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-15",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.24762559079862,
+                59.946023538428065
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-16",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.25538633999179,
+              59.942692212165866
+            ],
+            [
+              30.256184797033157,
+              59.94200086651386
+            ],
+            [
+              30.25485035536037,
+              59.94161705144562
+            ],
+            [
+              30.253680667874644,
+              59.94264071577945
+            ],
+            [
+              30.25501695901109,
+              59.94302506700312
+            ],
+            [
+              30.255391879763938,
+              59.942710486788464
+            ],
+            [
+              30.25538633999179,
+              59.942692212165866
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 16",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 11302.498451,
+        "build_floor_area": 11302.498451,
+        "living_area": 0,
+        "non_living_area": 11302.498451,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-16",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.254930767436395,
+                59.942320791146656
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-17",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.254943487385482,
+              59.94308671311382
+            ],
+            [
+              30.25360947630935,
+              59.94270301741765
+            ],
+            [
+              30.252439711662287,
+              59.943726670059974
+            ],
+            [
+              30.253741169667226,
+              59.94410100703982
+            ],
+            [
+              30.254943487385482,
+              59.94308671311382
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 17",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 11158.60465,
+        "build_floor_area": 11158.60465,
+        "living_area": 0,
+        "non_living_area": 11158.60465,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-17",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.25368477787945,
+                59.9434066915869
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-18",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.253670207767506,
+              59.94416337562428
+            ],
+            [
+              30.25236851540059,
+              59.94378897098655
+            ],
+            [
+              30.25119867358437,
+              59.94481261193593
+            ],
+            [
+              30.25249387364381,
+              59.94518515334494
+            ],
+            [
+              30.253670207767506,
+              59.94416337562428
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 18",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 10995.035691,
+        "build_floor_area": 10995.035691,
+        "living_area": 0,
+        "non_living_area": 10995.035691,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-18",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.252433071129378,
+                59.9444879937801
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-19",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.252271608386256,
+              59.945605198159406
+            ],
+            [
+              30.252331137527012,
+              59.94555452887225
+            ],
+            [
+              30.252134632360896,
+              59.94549549987276
+            ],
+            [
+              30.252421986804645,
+              59.94524725653308
+            ],
+            [
+              30.2511274726258,
+              59.944874912150816
+            ],
+            [
+              30.249957553632623,
+              59.945898541405825
+            ],
+            [
+              30.252227914810028,
+              59.946551564458474
+            ],
+            [
+              30.252670185223614,
+              59.945923617349884
+            ],
+            [
+              30.252797507152827,
+              59.94594679384954
+            ],
+            [
+              30.25291712108738,
+              59.94577454000047
+            ],
+            [
+              30.252271608386256,
+              59.945605198159406
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 19",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 16260.646178,
+        "build_floor_area": 16260.646178,
+        "living_area": 0,
+        "non_living_area": 16260.646178,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-19",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.2513952063224,
+                59.94568986907994
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "stress-4671-20",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.24929373988145,
+              59.9471334885827
+            ],
+            [
+              30.24956463514471,
+              59.94720675598848
+            ],
+            [
+              30.249663073627467,
+              59.94725677468709
+            ],
+            [
+              30.24983414974334,
+              59.947305805195676
+            ],
+            [
+              30.251018060062318,
+              59.94751427982981
+            ],
+            [
+              30.2513579975602,
+              59.947543811712656
+            ],
+            [
+              30.251647284058805,
+              59.94752684423488
+            ],
+            [
+              30.252005648592586,
+              59.94749715050026
+            ],
+            [
+              30.252112019134795,
+              59.947477956285276
+            ],
+            [
+              30.252376686143695,
+              59.94736142867335
+            ],
+            [
+              30.252914691463392,
+              59.94715740806194
+            ],
+            [
+              30.2530692476312,
+              59.94702217359309
+            ],
+            [
+              30.252987146804696,
+              59.94698019706973
+            ],
+            [
+              30.253062887754904,
+              59.946874490362404
+            ],
+            [
+              30.252696013697282,
+              59.94677663435076
+            ],
+            [
+              30.2526633279092,
+              59.946759574248226
+            ],
+            [
+              30.249886347976677,
+              59.945960840908945
+            ],
+            [
+              30.248716351798745,
+              59.94698445846814
+            ],
+            [
+              30.24909836095838,
+              59.94709434139595
+            ],
+            [
+              30.24929373988145,
+              59.9471334885827
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Складской корпус 20",
+        "functional_zone": "ТК1",
+        "land_use": "special",
+        "is_living": false,
+        "number_of_floors": 1,
+        "footprint_area": 24490.447855,
+        "build_floor_area": 24490.447855,
+        "living_area": 0,
+        "non_living_area": 24490.447855,
+        "population": 0,
+        "services": [
+          {
+            "id": "warehouse-20",
+            "service_type": "warehouse",
+            "area": 6000.0,
+            "capacity": 150,
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                30.25035235465299,
+                59.946360207578586
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

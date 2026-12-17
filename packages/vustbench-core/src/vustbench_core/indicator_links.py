@@ -33,6 +33,13 @@ def annotate(output, models):
         pair = {k: row.get(k) for k in ("baseline", "scenario", "delta", "reason", "source")}
         if not row:
             pair["reason"] = "Нет сопоставимых данных контура задания."
+        if assignment.get("generation"):
+            source = row.get("source", {})
+            pair["periods"] = {state: source.get(state, {}).get("period", source.get(state, {}).get("horizon", default))
+                               for state, default in (("baseline", 0), ("scenario", passport.get("horizon")))}
+            pair["comparable"] = pair["delta"] is not None
+            pair["reasons"] = {state: source.get(state, {}).get("reason") or pair["reason"]
+                               for state in ("baseline", "scenario") if pair[state] is None}
         forward[key] = dict(pair, number=definitions[key]["number"], name=definitions[key]["name"],
                             unit=rule["unit"], role=rule["role"], method=rule["method"],
                             method_version=rule["version"], dependencies=[], is_synthetic=output["is_synthetic"])
@@ -81,6 +88,15 @@ def annotate(output, models):
             for part in result["components"]:
                 part["contribution"] = (part["weight"] * part["value"] / weight
                                         if weight and result["value"] is not None and part["value"] is not None else None)
+    if "goals" in active:
+        for goal in active["goals"]["components"]:
+            ref = goal["indicator"]
+            if ref in forward:
+                link(ref, "goals", [goal["id"]], "Цель задания")
+            elif ref.startswith("provision:"):
+                for key, method in methods.items():
+                    if ref.split(":", 1)[1] in method.get("services", []):
+                        link(key, "goals", [goal["id"]], "Цель обеспеченности")
     if passport.get("social_groups"):
         link(links["demand"], "social", [], "Спрос населения")
     if passport.get("transport") and not passport.get("transport_origins"):

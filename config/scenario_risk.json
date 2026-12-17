@@ -1,6 +1,24 @@
 {
   "version": "scenario-risk-2",
   "disabled": ["goals"],
+  "management": {
+    "version": "management-1",
+    "name": "Оценка эффективности управления развитием территории",
+    "direction": "higher_is_better",
+    "scale": [0, 1],
+    "social": "max_loss",
+    "components": {
+      "goals": "Риск несоответствия целям развития", "land_take": "Изъятие природных территорий",
+      "damage": "Экологический ущерб", "social": "Снижение поддержки",
+      "changes": "Масштаб преобразований", "time": "Распределение эффекта во времени"
+    },
+    "control_example": {
+      "source": "Синтетический контрольный пример формулы (47)",
+      "weights": {"goals": 0.2, "land_take": 0.1, "damage": 0.1, "social": 0.3, "changes": 0.1, "time": 0.2},
+      "limits": {"goals": 0.9, "support": 0.1, "damage": 100, "investment": 0},
+      "investor": true, "investment_metric": "npv", "area_weights": {"free": 0, "built": 1}
+    }
+  },
   "lineage": {
     "version": "indicator-links-1",
     "contour": "indicator:1",
@@ -14,6 +32,11 @@
     }
   },
   "pilot": true,
+  "partial_checks": {
+    "version": "building-checks-1",
+    "parks": "park",
+    "walk": "Доля пар житель исходного контура и тип сервиса в пределах норматива bn_service_types.json. Сравниваются типы с изменившимся размещением, без ограничения по вместимости."
+  },
   "source": "OpenSpec expand-city-indicator-coverage, пилотная методика v2",
   "unit": "б.р.",
   "scale": [0, 1],
@@ -36,7 +59,7 @@
   },
   "groups": {
     "goals": {
-      "name": "Недостижение целей",
+      "name": "Риск несоответствия целям развития",
       "aggregation": "weighted_mean",
       "inputs": {
         "goal": {"unit": "единица показателя", "direction": "min, max или range по паспорту", "level": "territory", "source": "паспорт задания и показатель состояния", "aggregation": "сравнение на горизонте задания", "fields": ["indicator", "threshold", "scale", "horizon"], "required": true, "weight": 1}

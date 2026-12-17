@@ -42,9 +42,10 @@ def load_files(client, *roles):
     return {role: client.get(f"/api/scenario-baselines/demo/example/{role}").json() for role in roles}
 
 
-def submit(client, task, files, *, revision=None, name="Контроль"):
+def submit(client, task, files, *, revision=None, name="Контроль", keep=False):
     return client.post("/api/scenarios", data={
         "assignment_id": task["id"], "assignment_version": task["version"] if revision is None else revision, "name": name,
+        **({"keep_services": "true"} if keep else {}),
     }, files={role: (f"{role}.json", json.dumps(content), "application/json") for role, content in files.items()})
 
 
@@ -260,3 +261,238 @@ def test_assignment_snapshot_and_old_result(client, monkeypatch):
     assert assign(client)["id"] != third["id"]
     for snapshot in (result, previous):
         assert client.get(f"/api/scenarios/{snapshot['id']}").json() == snapshot
+
+
+def generation(client):
+    old = assign(client)
+    task = client.post("/api/scenario-assignments", json={"baseline_id": "demo", "block_ids": old["block_ids"],
+                                                        "generation": True})
+    assert task.status_code == 201, task.text
+    return task.json()
+
+
+def test_generation_admission(client, monkeypatch):
+    from vustbench_app import scenario_routes
+    task = generation(client)
+    rules = task["generation"]
+    assert {f["properties"]["land_use"] for f in rules["zones"]["features"]} >= {"industrial", "residential"}
+    for feature in rules["zones"]["features"]:
+        props = feature["properties"]
+        assert props["allowed_services"] == rules["services_by_class"].get(props["land_use"], [])
+    assert "school" in rules["services_by_class"]["residential"]
+    assert "school" not in rules["services_by_class"].get("industrial", [])
+    files = load_files(client, "buildings", "services", "assessment")
+    item = files["services"]["features"][0]
+    good = item["geometry"]
+    item["properties"].update(service_type="school", land_use="residential")
+    item["geometry"] = files["buildings"]["features"][0]["geometry"]
+    with monkeypatch.context() as m:
+        m.setattr(scenario_routes, "calculate_scenario", lambda *a, **k: pytest.fail("unexpected calculation"))
+        for extra in ("roads", "zones", "aggregates"):
+            assert submit(client, task, {**files, extra: {}}).status_code == 422
+        assert submit(client, task, {"services": files["services"]}).status_code == 422
+        rejected = submit(client, task, files)
+        assert rejected.status_code == 422
+        assert all(t in rejected.json()["detail"] for t in (item['id'], 'school', 'ТП1', 'industrial', 'residential'))
+    item["geometry"] = good
+    repaired = submit(client, task, files)
+    assert repaired.status_code == 201, repaired.text
+    assert repaired.json()['layer_status']['zones'] == 'inherited'
+
+
+def test_generation_complete_and_partial(client):
+    task = generation(client)
+    files = load_files(client, "buildings", "services", "assessment")
+    response = submit(client, task, files)
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result['lineage']['active'] == 6
+    buildings = result["building_layers"]
+    assert buildings["bounds"] == list(shape(task["blocks"]["features"][0]["geometry"]).bounds)
+    assert [f["properties"]["id"] for f in buildings["baseline"]["features"]] == ["old:a"]
+    assert [f["geometry"] for f in buildings["scenario"]["features"]] == [
+        f["geometry"] for f in files["buildings"]["features"]]
+    files["buildings"]["block_ids"] = ["block:wrong"]
+    assert submit(client, task, files).status_code == 422
+    del files["buildings"]["block_ids"]
+    assert result['criteria'][1]['layer_id'] == 'social'
+    assert result['criteria'][1]['value'] == pytest.approx(.2)
+    assert result['block_layers']['social'] != result['block_layers']['demo:children']
+    partial = submit(client, task, {'buildings': files['buildings']}).json()
+    assert partial['criteria'][1]['value'] is None
+    assert partial['criteria'][1]['components'][0]['components']
+    assert client.get('/api/scenarios/' + result['id']).json() == result
+
+
+def test_efficiency_and_preservation(client):
+    task = generation(client)
+    files = load_files(client, "buildings", "services", "assessment")
+    result = submit(client, task, files).json()
+    summary = result["management_efficiency"]
+    assert summary["value"] == pytest.approx(.72, abs=1e-6), summary["components"]
+    assert summary["score"] == pytest.approx(.28, abs=1e-6)
+    assert result["criteria"][0]["value"] == pytest.approx(.2)
+    assert not summary["target_objects"][0]["present"]
+    assert summary["finance"]["values"]["npv"] == 10
+    assert summary["is_synthetic"] and len(result["criteria"]) == 6
+    assert len(result["lineage"]["indicators"]) == 114
+    files["services"]["features"][0]["geometry"] = files["buildings"]["features"][0]["geometry"]
+    assert submit(client, task, files).status_code == 422
+    assert client.get("/api/scenarios/" + result["id"]).json() == result
+
+
+def test_generation_population(client):
+    task = generation(client)
+    files = load_files(client, "buildings", "assessment")
+    building = files["buildings"]["features"][0]
+    files["buildings"]["features"] = [building]
+    assert submit(client, task, files, keep=True).status_code == 422
+    building["id"] = "old:a"
+
+    def run(population, name, keep=True):
+        building["properties"]["population"] = population
+        response = submit(client, task, files, name=name, keep=keep)
+        assert response.status_code == 201, response.text
+        result = response.json()
+        assert result["routing_mode"] == result["layer_status"]["zones"] == "inherited"
+        assert result["passport"]["generation"] == task["generation"]
+        assert result["service_totals"]["baseline"]["school"] == dict(demand=100, supplied=100)
+        return result
+
+    first = run(20, "Исходное")
+    second = run(60, "Дополнительные жители")
+    assert first["block_layers"]["indicator:16"] == first["block_layers"]["population"]
+    assert first["management_efficiency"]["value"] == pytest.approx(.82)
+    assert second["service_totals"]["scenario"]["school"] == dict(demand=140, supplied=100)
+    assert second["criteria"][1]["value"] == pytest.approx(.3918367347)
+    assert second["management_efficiency"]["value"] == pytest.approx(.6281632653)
+    assert run(60, "Дополнительные жители") == second
+    other = run(60, "Повторный расчёт")
+    for key in ("indicators", "criteria", "block_layers", "management_efficiency", "service_reasons"):
+        assert second[key] == other[key]
+    services = load_files(client, "services")["services"]
+    files["services"] = services
+    for feature in services["features"]:
+        feature["properties"]["capacity"] = 140
+    services["features"].append(dict(services["features"][0], id="project:school",
+                                     properties=dict(area=1, capacity=60, service_type="school")))
+    final = run(60, "Больше мест", keep=False)
+    assert final["service_totals"]["scenario"]["school"] == dict(demand=140, supplied=140)
+    assert final["criteria"][1]["value"] == 0
+    assert final["management_efficiency"]["value"] == pytest.approx(.82)
+    assert final["management_efficiency"]["target_objects"][0]["present"]
+    assert client.get("/api/scenarios/" + first["id"]).json() == first
+    assert client.get("/api/scenarios/" + second["id"]).json() == second
+
+
+def test_generation_with_services_in_buildings(client):
+    task = generation(client)
+    files = load_files(client, "buildings", "services", "assessment")
+    building = files["buildings"]["features"][0]
+    files["buildings"]["features"] = [building]
+    services = files.pop("services")["features"]
+    building["geometry"] = services[0]["geometry"]
+    embedded = [dict(f["properties"], id=f["id"], capacity=140) for f in services]
+    school = dict(id="project:school", service_type="school", capacity=20, area=1)
+    embedded.append(school)
+    building["properties"].update(services=embedded, population=60)
+    assert submit(client, task, files, keep=True).status_code == 422
+
+    def calculate():
+        response = submit(client, task, files)
+        assert response.status_code == 201, response.text
+        result = response.json()
+        features = result["building_layers"]["services"]["features"]
+        assert len(features) == len(embedded)
+        assert all(f["properties"]["building_id"] == building["id"] for f in features)
+        indicator = next(row for row in result["indicators"] if row["id"] == "provision:school")
+        assert indicator["scenario"] == pytest.approx((80 + school["capacity"]) / 140)
+        return result
+
+    first = calculate()
+    school["capacity"] = 60
+    second = calculate()
+    assert first["id"] != second["id"]
+    assert first["criteria"][0]["value"] > second["criteria"][0]["value"] == 0
+    assert first["criteria"][1]["value"] == second["criteria"][1]["value"] == 0
+    assert first["management_efficiency"]["value"] < second["management_efficiency"]["value"]
+    next(f for f in embedded if f["service_type"] == "library")["capacity"] = 1
+    third = calculate()
+    assert third["criteria"][1]["value"] > 0
+    assert third["management_efficiency"]["value"] < second["management_efficiency"]["value"]
+    for change in (dict(area=1e6), dict(building_id="other"), dict(id=embedded[0]["id"]),
+                   dict(geometry={"type": "Point", "coordinates": [0, 0]})):
+        embedded[-1] = {**school, **change}
+        assert submit(client, task, files).status_code == 422
+
+
+def test_city_passport_is_scoped_without_changing_original():
+    from vustbench_app.scenario_routes import _scope_city_passport
+
+    rules = [{"id": "all"}, {"id": "one", "block_ids": ["a", "b"]}, {"id": "two", "block_ids": ["b"]}]
+    activities = {"jobs": {"blocks": {"a": {"demand": 3}, "b": {"demand": 2}}}}
+    passport = {"rules": rules, "baseline_assessment": {"activities": activities}}
+    result = _scope_city_passport(passport, ["a", "b"], ["a"])
+    assert result["rules"] == [{"id": "all"}, {"id": "one", "block_ids": ["a"]}]
+    assert list(result["baseline_assessment"]["activities"]["jobs"]["blocks"]) == ["a"]
+    assert rules[1]["block_ids"] == ["a", "b"]
+    with pytest.raises(ValueError):
+        _scope_city_passport(passport, ["a"], ["a"])
+
+
+def test_generation_versions(client, monkeypatch):
+    from vustbench_app.scenario_routes import Baseline
+
+    task = generation(client)
+    files = load_files(client, "buildings", "services", "assessment")
+    result = submit(client, task, files).json()
+    path = client.app.state.scenarios.settings.configuration("scenario_risk.json")
+    config = json.loads(path.read_text())
+    config["management"]["control_example"]["weights"].update(time=.1, social=.4)
+    path.write_text(json.dumps(config))
+    changed = generation(client)
+    assert changed["id"] != task["id"]
+    assert submit(client, changed, files).json()["management_efficiency"]["value"] == pytest.approx(.75)
+    data = {"assignment_id": task["id"], "assignment_version": task["version"]}
+    duplicate = [("buildings", ("file", json.dumps(files["buildings"])))] * 2
+    assert client.post("/api/scenarios", data=data, files=duplicate).status_code == 422
+    assert submit(client, task, files, revision="stale").status_code == 422
+    assert submit(client, task, files, keep=True).status_code == 422
+    assert submit(client, task, {**files, "blocks": task["blocks"]}).status_code == 422
+    original = Baseline.inputs
+    monkeypatch.setattr(Baseline, "inputs", lambda self: {**original(self), "land_use_rules.json": "updated"})
+    assert generation(client)["baseline_version"] != task["baseline_version"]
+    assert submit(client, task, files).status_code == 422
+    assert client.get("/api/scenarios/" + result["id"]).json() == result
+
+
+def test_generation_environment_and_services(client):
+    task = generation(client)
+    files = load_files(client, "buildings", "services", "assessment")
+    service = files["services"]["features"][0]
+    for field, value in (("area", 0), ("capacity", 0), ("capacity", 1.5), ("service_type", "unknown")):
+        original = service["properties"][field]
+        service["properties"][field] = value
+        assert submit(client, task, files).status_code == 422
+        service["properties"][field] = original
+    del service["properties"]["capacity"]
+    env = files["assessment"]["environment"]
+    del env["expected_damage"]
+    env.update(damage_parts=dict(project=2, neighbors=4), reference_damage=20)
+    del files["assessment"]["finance"]["cash_flows"]
+    result = submit(client, task, files).json()
+    assert result["estimated_service_capacity"][0]["id"] == service["id"]
+    land, damage = result["criteria"][2]["components"]
+    assert land["value"] == pytest.approx(.1) and damage["value"] == pytest.approx(.3)
+    assert damage["damage_parts"] == env["damage_parts"]
+    assert result["criteria"][5]["value"] == pytest.approx(.15)
+    for conflict in ({"reference_damage": 0}, {"reference_damage_unit": "other"}, {"reference_period": 7}):
+        env.update(conflict)
+        missing = submit(client, task, files).json()["criteria"][2]["components"]
+        assert missing[0]["value"] == pytest.approx(.1) and missing[1]["value"] is None
+        env.pop(next(iter(conflict)))
+        env["reference_damage"] = 20
+    files["services"]["features"] = []
+    empty = submit(client, task, files).json()
+    assert empty["layer_status"]["services"] == "empty"
+    assert empty["service_totals"]["scenario"]["school"] == dict(demand=100, supplied=80)
