@@ -495,7 +495,7 @@ export default function ScenarioCriteriaPanel({result, layerId, onLayer, onNavig
   </Space>;
 }
 
-export const axisLabels=['Доход','Траты','Развитие','Риски'];
+export const axisLabels=['Доход','Траты','Развитие','Защищённость'];
 export type SupportView='all'|'risk'|number;
 const valueText=(n:number|null)=>n==null ? '—' : criterionValue(n);
 

@@ -12,7 +12,7 @@ export default function SupportProfile({dimensions, name, stateLabel, before}: P
   const axes = [
     {metric: dimensions[2], x: 0, y: -1, label: 'Развитие', lx: 220, ly: 20, anchor: 'middle'},
     {metric: dimensions[1], x: 1, y: 0, label: 'Траты', lx: 354, ly: 165, anchor: 'start'},
-    {metric: dimensions[3], x: 0, y: 1, label: 'Риски', lx: 220, ly: 308, anchor: 'middle'},
+    {metric: dimensions[3], x: 0, y: 1, label: 'Защищённость', lx: 220, ly: 308, anchor: 'middle'},
     {metric: dimensions[0], x: -1, y: 0, label: 'Доход', lx: 90, ly: 165, anchor: 'end'},
   ];
   const points = axes.map(axis => axis.metric?.value === null || !axis.metric
@@ -28,7 +28,7 @@ export default function SupportProfile({dimensions, name, stateLabel, before}: P
   const description = axes.map(axis => `${axis.label}: ${axis.metric ? indicatorValue(axis.metric) : '—'}`).join(', ');
   return <Card size="small" className="support-profile" styles={{title:{whiteSpace:'normal'}}}
     title={<Flex align="center" justify="space-between" wrap gap={4}>
-      <span>Профиль поддержки типов времяпровождения</span>
+      <span>Профиль поддержки образа жизни</span>
       {stateLabel && <Typography.Text type="secondary">{stateLabel}</Typography.Text>}
     </Flex>}>
     {before && <Flex justify="center" gap="middle">
