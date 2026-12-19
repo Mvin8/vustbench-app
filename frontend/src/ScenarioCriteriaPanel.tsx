@@ -550,12 +550,12 @@ function RiskCard({item, value, label, icon, children, defaultOpen=false}:{
   </Card>;
 }
 
-const landAreas:Record<string,string>={total:'Вся зона',project:'Участок',neighbors:'Соседи'};
+const landAreas:Record<string,string>={project:'Проект',neighbors:'Контекст',total:'Вся зона'};
 function LandComparison({item}:{item:RiskGroup}) {
   return <Flex vertical gap="small">
     {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
     <Table<RiskComponent> className="land-comparison" size="small" rowKey="id" pagination={false}
-      dataSource={item.components} columns={[
+      dataSource={Object.keys(landAreas).flatMap(id=>item.components.filter(row=>row.id===id))} columns={[
         {title:'млн ₽',render:(_,row)=>landAreas[row.id] ?? row.name},
         {title:'Было',align:'right',render:(_,row)=>millions(row.baseline)},
         {title:'Стало',align:'right',render:(_,row)=>millions(row.scenario)},
