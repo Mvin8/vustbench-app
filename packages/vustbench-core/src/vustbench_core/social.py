@@ -17,6 +17,11 @@ class SupportResult:
     coverage: pd.DataFrame
 
 
+def support_index(income, spending, development, risks):
+    """Формула (46) для четырёх осей профиля, включая пропуски."""
+    return (income + spending) * (development + risks) / 4
+
+
 def evaluate_support(nodes: list[dict[str, Any]], inputs: dict[str, pd.Series], index: pd.Index) -> SupportResult:
     definitions = {node["id"]: node for node in nodes}
     if len(definitions) != len(nodes):
@@ -61,7 +66,7 @@ def evaluate_support(nodes: list[dict[str, Any]], inputs: dict[str, pd.Series], 
             else:
                 if len(dependencies) != 4:
                     raise ValueError("K_SD requires work, leisure, development and risk, in this order")
-                value = (components.iloc[:, 0] + components.iloc[:, 1]) * (components.iloc[:, 2] + components.iloc[:, 3]) / 4
+                value = support_index(*(components.iloc[:, i] for i in range(4)))
                 available = covered.mean(axis=1)
         else:
             raise ValueError(f"Unknown support operation: {operation}")
@@ -90,3 +95,40 @@ evaluated separately for each spatial scale using that scale's service totals.
         "value": float(result.values.loc["territory", identifier]) if pd.notna(result.values.loc["territory", identifier]) else None,
         "coverage": float(result.coverage.loc["territory", identifier]),
     } for identifier in result.values}
+
+
+def settlement(axes, model, limits):
+    """Таблица 11. Границы берутся из версии методики без округления значений."""
+    names = ("доход и деятельность", "траты и досуг", "развитие", "поддержка при рисках")
+    result = dict(axes=axes, type_id=None, type_name=None, reason=None,
+                  limits=limits, version=model.get("model_version"), source=model.get("source"))
+    if len(axes) != 4 or None in axes:
+        missing = [name for name, value in zip(names, axes) if value is None]
+        return dict(result, reason="Нет значений осей. " + ", ".join(missing))
+    if limits is None:
+        return dict(result, reason="Пороги типизации не заданы.")
+    if (not isinstance(limits, list) or len(limits) != 2 or not all(type(v) in (float, int) for v in limits)
+            or not 0 <= limits[0] < limits[1] <= 1):
+        return dict(result, reason="Неверные границы типизации поддержки.")
+    low, high = limits
+    mask = "".join("L" if v <= low else "H" if v >= high else "-" for v in axes)
+    code = {"HHLH": "1", "LHHH": "2", "HLHH": "3", "LLHL": "4", "HHHL": "5", "HHHH": "6"}.get(mask)
+    name = next((t["name"] for t in model.get("settlement_types", []) if t["id"] == code), None)
+    if name is None:
+        return dict(result, reason="Сочетание осей не определяет однозначный тип.")
+    return dict(result, type_id=code, type_name=name)
+
+
+def compare_profiles(baseline, scenario, contour):
+    rows = []
+    for key, original in baseline.items():
+        current = scenario[key]
+        left, right = original["typology"], current["typology"]
+        comparable = (original["composition"] == current["composition"] and
+                      left["version"] == right["version"] and left["limits"] == right["limits"])
+        delta = [s - b if comparable and b is not None and s is not None else None
+                 for b, s in zip(left["axes"], right["axes"])]
+        rows.append(dict(id=key, name=original["name"], baseline=left, scenario=right, delta=delta,
+                         contour=contour, composition=dict(baseline=original["composition"], scenario=current["composition"]),
+                         reason=None if comparable else "Различаются состав входов или версия типизации."))
+    return rows

@@ -98,17 +98,25 @@ def load_city(data_dir: Path) -> CityDataset:
     return CityDataset(buildings, blocks, bounds, metadata)
 
 
-def load_services(data_dir: Path, service_name: str, *, policy: str | None = None) -> gpd.GeoDataFrame:
-    item = catalog_service(data_dir, service_name)
-    fallback = fallback_capacity(item)
+def load_services(data_dir: Path, service_name: str, *, policy: str | None = None, norm: dict | None = None) -> gpd.GeoDataFrame:
+    item = norm if norm is not None else catalog_service(data_dir, service_name)
     path = service_path(data_dir, service_name)
     excluded = []
-    if policy:
+    if policy or norm is not None:
         with path.open(encoding="utf-8-sig") as file:
-            excluded = excluded_rows(json.load(file)["features"], service_name, policy)
+            features = json.load(file)["features"]
+            excluded = excluded_rows(features, service_name, policy)
     frame = read_geometry(path, f"s:{service_name}", exclude=excluded)
     frame.attrs["excluded_rows"] = excluded
+    if norm is not None:
+        frame["source_id"] = [f.get("id", (f.get("properties") or {}).get("id"))
+                              for i, f in enumerate(features) if i not in excluded]
+    return service_capacities(frame, service_name, item)
+
+
+def service_capacities(frame, service_name, item):
     original = frame.get("capacity", pd.Series(None, index=frame.index, dtype=object))
+    fallback = fallback_capacity(item) if original.isna().any() or item.get("units") else None
     normalized = [
         normalize_capacity(value, fallback, identity=str(identity))
         for identity, value in original.items()

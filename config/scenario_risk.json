@@ -1,23 +1,84 @@
 {
   "version": "scenario-risk-2",
   "disabled": ["goals"],
-  "management": {
-    "version": "management-1",
-    "name": "Оценка эффективности управления развитием территории",
+  "block_evaluation": {
+    "version": "project-3",
+    "spatial_version": "spatial-risks-9",
+    "provision_method": "objectnat-buildings-1",
+    "name": "Эффективность",
+    "source": "Пилотная оценка социального ущерба по формуле (46) и снижения капитализации земли по модели Urbanomy. Эффективность равна единице за вычетом взвешенных рисков, шкала 0–1.",
     "direction": "higher_is_better",
-    "scale": [0, 1],
-    "social": "max_loss",
-    "components": {
-      "goals": "Риск несоответствия целям развития", "land_take": "Изъятие природных территорий",
-      "damage": "Экологический ущерб", "social": "Снижение поддержки",
-      "changes": "Масштаб преобразований", "time": "Распределение эффекта во времени"
+    "modes": ["walk", "car"],
+    "modules": [
+      {"id": "social_damage", "name": "Риск социального ущерба", "version": "support-loss-3",
+       "area_weights": {"project": 0.7, "impact": 0.3},
+       "weight": 0.5, "direction": "higher_is_worse", "missing_policy": "paired_groups", "block_weights": "baseline_population"},
+      {"id": "investment", "name": "Экономический риск", "version": "capitalization-loss-1",
+       "weight": 0.5, "direction": "higher_is_worse", "missing_policy": "complete_zone",
+       "formula": "max(0, (ΣB − ΣS) / ΣB)"}
+    ]
+  },
+  "project_evaluation": {
+    "version": "project-2",
+    "name": "Эффективность процесса управления развитием территорий",
+    "source": "Пилотная адаптация формул (4), (5), (8), (46), (47) для застройки, версия 2. Равные начальные веса, без калибровки на проектах.",
+    "calibrated": false,
+    "risks": [
+      {"id": "land_take", "name": "Изъятие природных территорий", "weight": 0.2, "formula": "Доля впервые занятых природных участков в свободной площади 2.2 до проекта. Без границ участков используем уменьшение 1.3 / (1.5 + 1.6) по (4)."},
+      {"id": "damage", "name": "Экологический ущерб", "weight": 0.2, "formula": "(5) min(1, ожидаемый ущерб / база)"},
+      {"id": "social", "name": "Снижение социальной поддержки", "weight": 0.2, "formula": "Взвешенное среднее максимального снижения поддержки по (46) и ухудшения доступа к услугам, жилью и транспорту"},
+      {"id": "changes", "name": "Масштаб преобразований", "weight": 0.2, "formula": "(8) взвешенная сумма изменений свободных и урбанизированных участков и структуры кварталов"},
+      {"id": "investment", "name": "Экономический риск", "weight": 0.2, "formula": "max(0, (стоимость до − стоимость после) / стоимость до)"}
+    ],
+    "limits": {},
+    "park_pressure": {
+      "version": "park-pressure-2",
+      "radius_m": 500,
+      "radius_source": "Пилотный радиус, минимальный из радиусов пространственной модели Петербурга (land_value.RADII).",
+      "source": "Здания Петербурга, проектная застройка и границы парков из data/services/park.geojson",
+      "method": "Взвешиваем поэтажную площадь каждого здания по доле парков в радиусе {radius_m} м от его контура. Сумму приростов нагрузки по кварталам делим на исходную нагрузку."
     },
-    "control_example": {
-      "source": "Синтетический контрольный пример формулы (47)",
-      "weights": {"goals": 0.2, "land_take": 0.1, "damage": 0.1, "social": 0.3, "changes": 0.1, "time": 0.2},
-      "limits": {"goals": 0.9, "support": 0.1, "damage": 100, "investment": 0},
-      "investor": true, "investment_metric": "npv", "area_weights": {"free": 0, "built": 1}
-    }
+    "social_dimensions": [
+      {"id": "support", "name": "Поддержка социальных групп", "weight": 1},
+      {"id": "services", "name": "Доступ к услугам", "weight": 1, "inputs": [
+        {"id": "provision:kindergarten", "name": "Детские сады", "unit": "б.р.", "weight": 1, "loss": "share"},
+        {"id": "provision:multifunctional_center", "name": "МФЦ", "unit": "б.р.", "weight": 1, "loss": "share"}
+      ]},
+      {"id": "housing", "name": "Жилищные условия", "weight": 1, "inputs": [
+        {"id": "indicator:74", "name": "Обеспеченность жильём", "unit": "%", "weight": 1, "loss": "percent"}
+      ]},
+      {"id": "mobility", "name": "Доступность транспорта", "weight": 1, "inputs": [
+        {"id": "indicator:50", "name": "Время поездки между кварталами", "unit": "мин.", "weight": 1, "loss": "delay"},
+        {"id": "indicator:56", "name": "Железнодорожные остановки", "unit": "б.р.", "weight": 1, "loss": "share"},
+        {"id": "indicator:57", "name": "Автобусные остановки", "unit": "б.р.", "weight": 1, "loss": "share"}
+      ]}
+    ],
+    "changes": {
+      "structure": {
+        "weight": 0.5,
+        "inputs": [
+          {"id": "indicator:2", "name": "Смена статуса застроенности кварталов", "unit": "%", "weight": 1, "change": "percentage_points"},
+          {"id": "indicator:17", "name": "Плотность населения", "unit": "чел./ кв.км.", "weight": 1, "change": "relative"},
+          {"id": "blocks:building_density", "name": "Плотность размещения зданий", "unit": "зданий/га", "weight": 1, "change": "relative"}
+        ]
+      },
+      "class_weights": {"free": 0.5, "built": 0.5},
+      "weights": {"changed_share": 1, "fsi": 1, "gsi": 1, "mxi": 1, "demolition": 1, "construction": 1},
+      "normalization": {"changed_share": "share", "fsi": "x/(1+x)", "gsi": "share", "mxi": "share", "demolition": "x/(area+x)", "construction": "x/(area+x)"},
+      "empty_class": "exclude",
+      "mxi_without_buildings": "exclude"
+    },
+    "measurements": {
+      "demolition": ["Застройка кварталов", "Поэтажная площадь сноса", "м²", "changes"],
+      "construction": ["Застройка кварталов", "Поэтажная площадь строительства", "м²", "changes"],
+      "expected_damage": ["Экологические изменения", "Ожидаемый экологический ущерб", "ед. ущерба", "damage"],
+      "reference_damage": ["Экологические изменения", "База экологического ущерба", "ед. ущерба", "damage"]
+    },
+    "modes": ["walk", "car"],
+    "walk_targets": ["bus_stop", "train_station", "subway_entrance"],
+    "walk_source": "data/bn_service_types.json, accessibility",
+    "park_source": "data/services/park.geojson",
+    "park_fallback": true
   },
   "lineage": {
     "version": "indicator-links-1",

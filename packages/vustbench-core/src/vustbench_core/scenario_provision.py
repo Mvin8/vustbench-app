@@ -9,11 +9,14 @@ import pandas as pd
 from .catalog import validate_norms
 from .demand import allocate_demand
 from .native import ObjectNatDistanceFrame
-from .scenario_network import distance_matrix, project_travel_times, sparse_travel_times
-from .social import evaluate_support
+from .scenario_network import distance_matrix, sparse_travel_times
+from .social import evaluate_support, settlement
 
 
-def sparse_supply(matrix, demand, capacity, threshold):
+METHOD = "objectnat-buildings-1"
+
+
+def sparse_supply(matrix, demand, capacity, threshold, *, trace=None):
     """ObjectNat 3.1 allocation, without its additional city-sized flow and distance tables."""
     from objectnat._rust import provision_allocate
 
@@ -37,10 +40,12 @@ def sparse_supply(matrix, demand, capacity, threshold):
     if not len(rows):
         return np.zeros(len(demand), dtype=np.int64)
     within = np.asarray(matrix[rows.copy(), cols.copy()]).ravel() <= threshold
+    if trace is not None:
+        trace(rows[within], cols[within], units[within])
     return np.bincount(rows[within], weights=units[within], minlength=len(demand)).astype(np.int64)
 
 
-def provision_totals(buildings, services, norm, graph, saved=None):
+def provision_totals(buildings, services, norm, graph, *, project_ids=(), contributions=None):
     """Распределение выполняется по всему входному контексту до отбора кварталов."""
     try:
         validate_norms(norm)
@@ -48,7 +53,20 @@ def provision_totals(buildings, services, norm, graph, saved=None):
         return None, "В каталоге нет корректного норматива сервиса."
     if buildings.population.isna().any():
         return None, "Неизвестно население части зданий."
-    demand = allocate_demand(buildings.population, norm["demand"])
+    # ObjectNat принимает целые единицы. Меняем единицу спроса и вместимости вместе.
+    scale = norm.get("demand_scale", 1)
+    if type(scale) is not int or scale < 1:
+        raise ValueError("Масштаб спроса должен быть положительным целым числом.")
+    demand = allocate_demand(buildings.population, norm["demand"] * scale)
+    if scale != 1 and services is not None:
+        services = services.assign(capacity=services.capacity * scale)
+    counts, reason = _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale)
+    if counts is not None and scale != 1:
+        counts = counts / scale
+    return counts, reason
+
+
+def _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale):
     totals = pd.DataFrame({"demand": demand, "supplied": 0}, index=buildings.index)
     if not demand.any():
         return totals, None
@@ -61,12 +79,18 @@ def provision_totals(buildings, services, norm, graph, saved=None):
         return None, "Недоступен пешеходный граф."
     consumers = buildings.loc[demand > 0].assign(demand=demand)
     threshold = float(norm["accessibility"])
-    if saved is not None or len(consumers) * len(supply) > 1_000_000:
-        matrix = (project_travel_times(graph, consumers, supply, 3 * threshold, saved) if saved is not None
-                  else sparse_travel_times(graph, consumers, supply, cutoff=3 * threshold))
-        del saved
+
+    def record(rows, cols, units):
+        # Только фактически назначенные ObjectNat места в пределах норматива.
+        selected = consumers.block_id.isin(project_ids).to_numpy()[rows]
+        used = np.bincount(cols[selected], weights=units[selected], minlength=len(supply))
+        contributions.update(zip(supply.index[used > 0], (used[used > 0] / scale).tolist()))
+
+    if len(consumers) * len(supply) > 1_000_000:
+        matrix = sparse_travel_times(graph, consumers, supply, cutoff=3 * threshold)
         totals.loc[consumers.index, "supplied"] = sparse_supply(
-            matrix, consumers.demand.to_numpy(dtype=np.int64), supply.capacity.to_numpy(dtype=np.int64), threshold)
+            matrix, consumers.demand.to_numpy(dtype=np.int64), supply.capacity.to_numpy(dtype=np.int64), threshold,
+            trace=record if contributions is not None else None)
         return totals, None
     matrix = distance_matrix(graph, consumers, supply, cutoff=3 * threshold)
     allocation = objectnat.get_service_provision(
@@ -78,12 +102,24 @@ def provision_totals(buildings, services, norm, graph, saved=None):
         services_capacity_column="capacity",
         seed=0,
     )
+    if contributions is not None:
+        flow = allocation.flow.sparse.to_coo()
+        costs = allocation.distance_matrix.to_numpy()[flow.row, flow.col]
+        within = costs <= threshold
+        record(flow.row[within], flow.col[within], flow.data[within])
     totals["supplied"] = allocation.demand_rows["supplied_demands_within"].reindex(totals.index, fill_value=0)
     return totals, None
 
 
+def provision_values(counts):
+    """Combine service types only after calculating each type at the requested level."""
+    ratios = {kind: data.supplied.div(data.demand.where(data.demand > 0)) for kind, data in counts.items()}
+    return pd.DataFrame(ratios).mean(axis=1)
+
+
 def service_provision(buildings, services, norms, graph, contour_ids, block_ids, *, missing_reason=None,
-                      cached_totals=None, service_errors=None, block_inputs=None, project_cache=None):
+                      cached_totals=None, service_errors=None, block_inputs=None, building_inputs=None, calculator=None,
+                      project_ids=(), providers=None):
     """Reuse building-level counts only before selecting the assessment contour."""
     territory, blocks, reasons = {}, {}, {}
     member = buildings.block_id
@@ -94,17 +130,24 @@ def service_provision(buildings, services, norms, graph, contour_ids, block_ids,
         if reason or layer is None:
             reasons[kind] = reason or "Нет полного состава сервисов."
             continue
-        totals = cached_totals(kind, norm, buildings) if cached_totals is not None and graph is not None else None
-        if totals is None and project_cache is not None:
-            totals, reason = project_cache(kind, norm, lambda saved: provision_totals(buildings, layer, norm, graph, saved))
-        elif totals is None:
-            totals, reason = provision_totals(buildings, layer, norm, graph)
+        contributions = {}
+        trace = dict(project_ids=project_ids, contributions=contributions) if providers is not None else {}
+        totals = cached_totals(kind, norm, buildings) if not trace and cached_totals and graph is not None else None
+        if totals is None:
+            totals, reason = (calculator(kind, buildings, layer, norm, graph, **trace) if calculator else
+                              provision_totals(buildings, layer, norm, graph, **trace))
         if totals is None:
             reasons[kind] = reason
             continue
+        if providers is not None:
+            sites = layer.loc[layer.index.isin(contributions), ["geometry", "capacity"]].copy()
+            sites["supplied"] = sites.index.map(contributions)
+            providers[kind] = sites
+        if building_inputs is not None:
+            building_inputs[kind] = totals
         selected = totals.loc[selected_rows] if selected_rows is not None else totals
         total = selected[["demand", "supplied"]].sum()
-        territory[kind] = {"demand": int(total.demand), "supplied": int(total.supplied)}
+        territory[kind] = total.to_dict()
         grouped = totals.groupby(member)[["demand", "supplied"]].sum()
         if block_inputs is not None:
             block_inputs[kind] = grouped
@@ -115,19 +158,13 @@ def service_provision(buildings, services, norms, graph, contour_ids, block_ids,
     return territory, blocks, reasons
 
 
-def support_profiles(model, group_ids, territory, blocks, index, reasons, activities=None, limits=None,
-                     *, city_counts=None):
-    """External activity totals use the same sum-before-division rule as services."""
+def activity_inputs(model, activities, index, territory, blocks):
     from .scenario import number
 
-    if limits is not None and (not isinstance(limits, list) or len(limits) != 2 or not all(
-            isinstance(v, (int, float)) and not isinstance(v, bool) for v in limits) or not 0 <= limits[0] < limits[1] <= 1):
-        raise ValueError("Неверные границы типизации поддержки.")
     activities = {} if activities is None else activities
     known = {node["activity"] for node in model["nodes"] if node["operation"] == "activity"}
     if not isinstance(activities, dict) or set(activities) - known:
         raise ValueError("Неизвестный вход деятельности.")
-    territory, blocks = dict(territory), dict(blocks)
     for key, data in activities.items():
         if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip()
                                                 for k in ("source", "version", "method")):
@@ -150,6 +187,14 @@ def support_profiles(model, group_ids, territory, blocks, index, reasons, activi
         blocks[key] = pd.Series([ratios.get(str(i), np.nan) for i in index], index=index)
         if len(rows) == len(index):
             territory[key] = {"demand": demand, "supplied": supplied}
+
+
+def support_profiles(model, group_ids, territory, blocks, index, reasons, activities=None, limits=None,
+                     *, city_counts=None, details_for=None):
+    """External activity totals use the same sum-before-division rule as services."""
+    activities = activities or {}
+    territory, blocks = dict(territory), dict(blocks)
+    activity_inputs(model, activities, index, territory, blocks)
 
     def ratio(total):
         return total["supplied"] / total["demand"] if total["demand"] else np.nan
@@ -202,21 +247,30 @@ def support_profiles(model, group_ids, territory, blocks, index, reasons, activi
         profiles = {}
         for identifier in group_ids:
             node = visit(identifier, result, row)
-            if limits and node["value"] is not None:
-                low, high = limits
-                axes = [part["value"] for part in node["components"]]
-                # Table 11: only classify unambiguous single-axis deficits or balance.
-                weak = [i for i, v in enumerate(axes) if v <= low]
-                code = None
-                if min(axes) >= high:
-                    code = "6"
-                elif len(weak) == 1 and sum(v >= high for v in axes) == 3:
-                    code = ("2", "3", "1", "5")[weak[0]]
-                elif axes[2] >= high and len(weak) == 3:
-                    code = "4"
-                node["settlement"] = next((t["name"] for t in model.get("settlement_types", []) if t["id"] == code), None)
+            axes = [part["value"] for part in node["components"]]
+            node["typology"] = settlement(axes, model, limits)
+            node["settlement"] = node["typology"]["type_name"]
             profiles[identifier] = {**node, "details": node["components"],
                                     "composition": [model["model_version"], *sorted(known_leaves(node))]}
         return profiles
 
-    return result_at(at_territory, "territory"), {str(row): result_at(at_blocks, row) for row in index}
+    if details_for is None:
+        details_for = index
+    profiles = {str(row): result_at(at_blocks, row) for row in details_for}
+    if city_counts and len(details_for) < len(index):
+        # The map only needs the support score and a comparable set of inputs.
+        def leaves(identifier):
+            deps = definitions[identifier].get("dependencies", [])
+            return set().union(*(leaves(d["id"]) for d in deps)) if deps else {identifier}
+
+        for group in group_ids:
+            keys = sorted(leaves(group))
+            known = at_blocks.values.loc[index, keys].notna()
+            for row, flags in zip(index, known.to_numpy()):
+                if row in details_for:
+                    continue
+                value = at_blocks.values.at[row, group]
+                profiles.setdefault(str(row), {})[group] = dict(
+                    value=float(value) if pd.notna(value) else None,
+                    composition=[key for key, valid in zip(keys, flags) if valid])
+    return result_at(at_territory, "territory"), profiles

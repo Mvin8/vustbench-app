@@ -89,15 +89,20 @@ def spatial(code, tables, deps, details):
     ids = {b["id"] for b in blocks}
     if code == "indicator:17":
         return sum(b["population"] for b in tables["buildings"] if b["block_id"] in ids) / area
-    occupied = {b["block_id"] for b in tables["buildings"]}
-    built = polygon([b for b in blocks if b["id"] in occupied])
-    free = contour.difference(built)
     details["is_estimated"] = True
+    if code == "indicator:2":
+        occupied = {b["block_id"] for b in tables["buildings"]}
+        return 100 * polygon([b for b in blocks if b["id"] in occupied]).area / contour.area
+    built = contour.intersection(polygon(tables["buildings"]))
     if code in {"indicator:3", "indicator:4"}:
-        allowed = zone_geometry(tables, {"RESIDENTIAL", "BUSINESS"})
-        return allowed.intersection(free if code == "indicator:3" else built).area / 1e6
-    return {"indicator:2": 100 * built.area / contour.area, "indicator:5": free.area / 1e6,
-            "indicator:6": built.area / 1e6}[code]
+        allowed = contour.intersection(zone_geometry(tables, {"RESIDENTIAL", "BUSINESS"}))
+        if "restrictions" in deps:
+            allowed = allowed.difference(polygon(tables["restrictions"]))
+        details["scope"] = "known_restrictions" if "restrictions" in deps else "zones_only"
+        contour = allowed
+        built = allowed.intersection(built)
+    occupied_area = min(built.area, contour.area)
+    return (contour.area - occupied_area if code in {"indicator:3", "indicator:5"} else occupied_area) / 1e6
 
 
 def _value(code, rule, t, year, deps, details, crs, threshold):
@@ -225,6 +230,8 @@ def economy(code, tables, rows):
 
 def dependencies(rule, tables):
     deps = dict(rule["required"])
+    if "restrictions" in rule.get("optional", {}) and "restrictions" in tables:
+        deps["restrictions"] = rule["optional"]["restrictions"]
     if "passport" in deps:
         norm = tables.get("norm_" + rule["target"])
         if norm and norm[0].get("mode") in ("walk", "car", "intermodal"):

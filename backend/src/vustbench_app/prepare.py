@@ -19,6 +19,9 @@ from .settings import Settings
 
 
 def _prepare_services(indicators: IndicatorStore, definitions: list[dict]) -> int:
+    if indicators.block_provision is not None:
+        return indicators.block_provision.prepare()
+
     from .__main__ import compute
 
     settings, datasets, runs = indicators.settings, indicators.datasets, indicators.runs
@@ -77,7 +80,7 @@ def _save_report(store: IndicatorStore) -> dict:
         report["block_metrics"] = [store.resolve(row) for row in store.block_definitions()]
     _save_json(directory / "indicators.json", report)
     fields = ["id", "number", "name", "unit", "value", "status", "reason", "source",
-              "is_test_method", "is_synthetic", "is_estimated", "run_id", "method_version", "basis", "details"]
+              "visible", "exclusion_reason", "is_test_method", "is_synthetic", "is_estimated", "run_id", "method_version", "basis", "details"]
     with NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8-sig", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=fields, extrasaction="ignore", delimiter=";")
         writer.writeheader()
@@ -181,7 +184,8 @@ def prepare_city_indicators(settings: Settings, store: IndicatorStore | None = N
                 entry.update(status="failed", reason=f"Ошибка чтения слоя {name}.")
     if pending:
         try:
-            frame, values = block_statistics(store.datasets.city, settings.artifacts_dir)
+            frame, values = block_statistics(store.datasets.city, settings.artifacts_dir,
+                                             spatial=estimates.spatial if estimates else None)
             for key, field in pending.items():
                 known = frame.loc[frame.area_km2.gt(0), field].dropna()
                 entries[key].update(value=values[field], details={

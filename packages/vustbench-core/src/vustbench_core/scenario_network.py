@@ -18,6 +18,8 @@ from shapely.geometry import LineString, Point, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import substring
 
+from .block_indicators import by_population
+
 MODES = ("walk", "car")
 ROUTE_BATCH_PAIRS = 8_000_000
 NETWORK_VERSION = "scenario-network-v1"
@@ -298,32 +300,6 @@ def sparse_travel_times(graph, origins, destinations, cutoff):
                                          right.index.to_numpy()[coo.col] - size[0])), shape=size)
 
 
-def project_travel_times(graph, origins, destinations, cutoff, saved):
-    """Reuse only unmodified pairs on the same walk graph. Reallocate all demand afterwards."""
-    from scipy import sparse
-
-    matrix, old_origins, old_destinations = saved
-    oi = old_origins.get_indexer(origins.index)
-    di = old_destinations.get_indexer(destinations.index)
-    # Changes are appended after retained features; newly active demand can also be interleaved.
-    known, added = np.flatnonzero(oi >= 0), np.flatnonzero(oi < 0)
-    kept, extra = np.flatnonzero(di >= 0), np.flatnonzero(di < 0)
-    if not len(known) or not len(kept):
-        return sparse_travel_times(graph, origins, destinations, cutoff)
-    retained = matrix
-    if not np.array_equal(oi[known], np.arange(matrix.shape[0])):
-        retained = retained[oi[known], :]
-    if not np.array_equal(di[kept], np.arange(matrix.shape[1])):
-        retained = retained[:, di[kept]]
-    if len(added):
-        new = sparse_travel_times(graph, origins.iloc[added], destinations.iloc[kept], cutoff)
-        retained = sparse.vstack([retained, new], format="csr")[np.argsort(np.r_[known, added])]
-    if len(extra):
-        new = sparse_travel_times(graph, origins, destinations.iloc[extra], cutoff)
-        retained = sparse.hstack([retained, new], format="csc")[:, np.argsort(np.r_[kept, extra])]
-    return retained.tocsc()
-
-
 def distance_matrix(
     graph: UrbanGraph,
     origins: gpd.GeoDataFrame,
@@ -453,6 +429,7 @@ def _nearest_times(
     destinations: gpd.GeoDataFrame,
     target_types: list[str],
     transfers: list[tuple],
+    *, nearest=None,
 ) -> np.ndarray:
     times = np.full((len(origins), len(target_types)), np.inf)
     if origins.empty or destinations.empty:
@@ -474,33 +451,20 @@ def _nearest_times(
         source_nodes = nodes.reindex(positions).dropna().astype(int).unique()
         if len(source_nodes):
             # Поиск от всех целей одного типа по обратным рёбрам возвращает ближайшую цель для каждого адреса.
-            times[origins_idx.index.to_numpy(dtype=int), column] = iduedu.multi_source_dijkstra(
+            result = iduedu.multi_source_dijkstra(
                 graph, source_nodes=source_nodes, target_nodes=origins_idx.to_numpy(dtype=int),
-                reverse=True, output="distances", distance_format="dense",
+                reverse=not settings.get("dispatch", False), distance_format="dense",
+                **({"output": "both", "path_storage": "lazy"} if nearest is not None else {"output": "distances"}),
             )
+            addresses = origins_idx.index.to_numpy(dtype=int)
+            times[addresses, column] = result.distances if nearest is not None else result
+            if nearest is not None:
+                # Несколько объектов могут быть привязаны к одному узлу. Берём один ближайший.
+                site_nodes = nodes.reindex(positions)
+                by_node = dict(zip(site_nodes, positions - len(origins)))
+                nearest[target] = pd.Series(result.nearest_sources.map(by_node).to_numpy(),
+                                            index=addresses).reindex(range(len(origins)))
     return times
-
-
-def walking_access(graph, buildings, baseline, scenario, norms):
-    """Compare nearest services at the same occupied addresses, separately from capacity."""
-    if graph is None or buildings.population.isna().any():
-        return None
-    homes = buildings.loc[buildings.population.gt(0)]
-    if homes.empty:
-        return None
-    kinds = sorted(k for k in norms if baseline.get(k) is not None and scenario.get(k) is not None
-                   and not baseline[k].geometry.equals(scenario[k].geometry))
-    if not kinds:
-        return None
-    thresholds = np.array([norms[k]["accessibility"] for k in kinds], dtype=float)
-    weights = homes.population.to_numpy(dtype=float)
-    result = {"types": kinds, "residents": int(weights.sum())}
-    for state, layers in (("baseline", baseline), ("scenario", scenario)):
-        targets = pd.concat([layers[k][["geometry"]].assign(target_type=k) for k in kinds], ignore_index=True)
-        times = _nearest_times({"walk": graph}, "walk", {}, homes.geometry, targets, kinds, [])
-        result[state] = float((weights @ (times <= thresholds)).sum() / (weights.sum() * len(kinds)))
-    result["loss"] = max(0.0, result["baseline"] - result["scenario"])
-    return result
 
 
 def _weights(points: gpd.GeoDataFrame, label: str) -> np.ndarray:
@@ -544,6 +508,7 @@ def travel_comparison(
     baseline_population: gpd.GeoDataFrame | None = None,
     scenario_population: gpd.GeoDataFrame | None = None,
     transitions: list[dict] | None = None,
+    within_by_block: dict[tuple[str, str], dict[str, pd.Series]] | None = None,
 ) -> dict[str, dict]:
     """Сравнивает контрольные пары с фиксированными весами и фактическое размещение населения."""
     transfers = _transfers(transitions) if "mixed" in modes else []
@@ -562,10 +527,16 @@ def travel_comparison(
             or any(not isinstance(value, str) or not value for value in targets) or len(set(targets)) != len(targets)
         ):
             raise ValueError(f"{mode}, target_types: укажите неповторяющиеся типы целей.")
-        threshold = _number(settings.get("threshold_minutes"), f"{mode}, threshold_minutes")
-        scale = _number(settings.get("delay_scale_minutes"), f"{mode}, delay_scale_minutes")
+        limits = settings.get("thresholds")
+        if limits is not None:
+            threshold = np.array([_number(limits.get(k), f"{mode}, {k}") for k in targets])
+        else:
+            threshold = _number(settings.get("threshold_minutes"), f"{mode}, threshold_minutes")
+        scale = settings.get("delay_scale_minutes")
+        if scale is not None or not settings.get("allow_partial"):
+            scale = _number(scale, f"{mode}, delay_scale_minutes")
         required_graphs = MODES if mode == "mixed" else (mode,)
-        result = {"threshold_minutes": threshold, "delay_scale_minutes": scale, "target_types": targets}
+        result = {"threshold_minutes": limits or threshold, "delay_scale_minutes": scale, "target_types": targets}
         control_times = {}
         for key, graphs, destinations, population in (
             ("baseline", baseline_graphs, baseline_destinations, baseline_population),
@@ -596,6 +567,15 @@ def travel_comparison(
             result[f"population_{key}"] = _travel_stats(
                 people if population is not None else None, population_weights, threshold, population_reason,
             )
+            if (limits is not None or within_by_block is not None) and people is not None and population_weights.sum() > 0:
+                within = people <= threshold
+                result[f"population_{key}"]["by_target"] = dict(zip(
+                    targets, (population_weights @ within / population_weights.sum()).tolist()))
+                if within_by_block is not None:
+                    within_by_block[mode, key] = {
+                        target: by_population(within[:, i], population.weight, population.block_id)
+                        for i, target in enumerate(targets)
+                    }
             result[key]["minutes_reachable"] = result[key]["minutes"]
             result[key]["minutes"] = None
             control_times[key] = control

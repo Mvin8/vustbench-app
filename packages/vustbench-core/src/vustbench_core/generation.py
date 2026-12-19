@@ -118,8 +118,3 @@ def check_buildings(layer, selected):
             area = transform(geom, project.transform, interleaved=False).area
             if not isclose(number(props["footprint_area"], label), area, abs_tol=.01, rel_tol=1e-6):
                 raise ValueError(f"{label}: footprint_area не совпадает с площадью геометрии.")
-        fields = ("living_area", "non_living_area", "build_floor_area")
-        if all(props.get(k) is not None for k in fields):
-            living, other, floor = [number(props[k], f"{label}, {k}") for k in fields]
-            if not isclose(living + other, floor, abs_tol=1e-6):
-                raise ValueError(f"{label}: сумма площадей не совпадает с build_floor_area.")

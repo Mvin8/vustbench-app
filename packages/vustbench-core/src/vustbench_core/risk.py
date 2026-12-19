@@ -1,7 +1,7 @@
 """Пилотная методика сравнения исходного и проектного состояний."""
 
 from dataclasses import dataclass, field
-from math import fsum, isfinite
+from math import fsum, isclose, isfinite
 from numbers import Real
 
 from shapely import union_all
@@ -10,14 +10,16 @@ from .territory_effects import territory_effects
 
 
 SPB_VERSION = "spb-capitalization-2"
-SPB_VERSIONS = (SPB_VERSION, "spb-capitalization-1")
+SUPPORT_SUMMARY_VERSION = 1
+PROJECT_VERSION = "project-2"
+PROJECT_CRITERIA = ("land_take", "damage", "social", "changes", "investment")
 
 
 def spb_profile(profile: dict) -> dict:
     """Профиль Петербурга сохраняет пять групп и меняет только инвестиционную оценку."""
     investment = profile["spb_investment"]
     return {
-        **profile, "version": SPB_VERSION if "lineage" in profile else "spb-capitalization-1", "pilot": True, "source": investment["source"],
+        **profile, "version": SPB_VERSION, "pilot": True, "source": investment["source"],
         "groups": {**profile["groups"], "investment": investment},
     }
 
@@ -27,6 +29,8 @@ class RiskState:
     indicators: dict = field(default_factory=dict)
     support: dict = field(default_factory=dict)
     buildings: list[dict] | None = None
+    local_support: dict = field(default_factory=dict)
+    block_metrics: list[dict] = field(default_factory=list)
     environment: dict = field(default_factory=dict)
     finance: dict = field(default_factory=dict)
     missing_building_blocks: set[str] = field(default_factory=set)
@@ -73,6 +77,67 @@ def _input_definitions(profile, passport, group):
             for identifier, definition in profile["groups"][group]["inputs"].items()}
 
 
+def validate_building_profile(settings):
+    if settings.get("version") == "project-3":
+        from .block_risk import validate_modules
+        return validate_modules(settings)
+    risks = _entries(settings, "risks")
+    if (settings.get("version") != PROJECT_VERSION
+            or not isinstance(settings.get("calibrated"), bool)
+            or tuple(r["id"] for r in risks) != PROJECT_CRITERIA
+            or not all(r.get("name") and r.get("formula") for r in risks)
+            or settings.get("modes") != ["walk", "car"]
+            or not all(isinstance(settings.get(k), str) and settings[k].strip()
+                       for k in ("name", "source", "walk_source", "park_source"))):
+        raise ValueError("Проверьте версию, состав критериев, режимы и источники методики застройки.")
+    weights = [row.get("weight") for row in risks]
+    # Неустановленные веса оставляют частные измерения доступными.
+    if (any(w is not None and (_positive(w) is None or w > 1) for w in weights)
+            or (None not in weights and abs(fsum(weights) - 1) > 1e-9)):
+        raise ValueError("Нужны положительные веса критериев с суммой 1.")
+    park = settings.get("park_pressure")
+    if park is not None and (not isinstance(park, dict) or park.get("version") != "park-pressure-2"
+                             or _positive(park.get("radius_m")) is None
+                             or not all(park.get(k) for k in ("method", "source", "radius_source"))):
+        raise ValueError("Для пилотной оценки нагрузки нужны версия, радиус и источник.")
+    limits = settings.get("limits", {})
+    if (not isinstance(limits, dict) or set(limits) - {"damage", "support"}
+            or (limits.get("damage") is not None and
+                (_number(limits["damage"]) is None or limits["damage"] < 0))
+            or (limits.get("support") is not None and _share(limits["support"]) is None)):
+        raise ValueError("Проверьте пороги ущерба и социальной поддержки.")
+    changes = settings.get("changes", {})
+    if not isinstance(changes, dict) or not isinstance(changes.get("normalization", {}), dict):
+        raise ValueError("Проверьте параметры масштаба преобразований.")
+    dimensions = _entries(settings, "social_dimensions")
+    if {r["id"] for r in dimensions} != {"support", "services", "housing", "mobility"}:
+        raise ValueError("Проверьте направления социальной оценки.")
+    structure = changes.get("structure")
+    if not isinstance(structure, dict) or _positive(structure.get("weight")) is None:
+        raise ValueError("Проверьте вес структуры кварталов.")
+    for group in [*dimensions, structure]:
+        if _positive(group.get("weight")) is None:
+            raise ValueError("Для направлений нужны положительные веса.")
+        if group.get("id") == "support":
+            continue
+        if not group.get("inputs"):
+            raise ValueError("Нужны входные показатели направления.")
+        for row in _entries(group, "inputs"):
+            mode = (row.get("change") in ("relative", "percentage_points") if group is structure
+                    else row.get("loss") in ("share", "percent", "delay"))
+            if not mode or _positive(row.get("weight")) is None or not row.get("unit") or not row.get("name"):
+                raise ValueError("Проверьте веса, единицы и нормировки квартальных показателей.")
+    for key, names in (("class_weights", {"free", "built"}),
+                       ("weights", {"changed_share", "fsi", "gsi", "mxi", "demolition", "construction"})):
+        if key in changes:
+            weights = changes[key]
+            if not isinstance(weights, dict) or set(weights) != names:
+                raise ValueError("Проверьте состав весов преобразований.")
+            _validate_weights(weights.values(), "Масштаб преобразований")
+            if key == "class_weights" and abs(fsum(weights.values()) - 1) > 1e-9:
+                raise ValueError("Веса двух классов должны иметь сумму 1.")
+
+
 def validate_profile(profile: dict) -> None:
     expected = {
         "goals": ("weighted_mean", {"goal"}),
@@ -82,7 +147,9 @@ def validate_profile(profile: dict) -> None:
         "legal": ("mandatory_violation", {"rule"}),
         "investment": ("weighted_mean", {"cost", "npv"}),
     }
-    if profile.get("version") in SPB_VERSIONS:
+    if profile.get("building"):
+        validate_building_profile(profile["building"])
+    if profile.get("version") == SPB_VERSION or profile.get("building"):
         expected["investment"] = ("capitalization_loss", {"total", "project", "neighbors"})
     groups = profile.get("groups", {})
     if (not profile.get("version") or profile.get("scale") != [0, 1] or set(groups) != set(expected)
@@ -114,7 +181,7 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if not isinstance(weights, dict) or set(weights) - {"environment", "transport", "investment"}:
         raise ValueError("Веса паспорта должны относиться к экологическим, транспортным или инвестиционным входам.")
     for group, overrides in weights.items():
-        if group == "investment" and profile["version"] in SPB_VERSIONS:
+        if group == "investment" and (profile["version"] == SPB_VERSION or profile.get("building")):
             raise ValueError("Для риска снижения капитализации веса не применяются.")
         if not isinstance(overrides, dict) or set(overrides) - profile["groups"][group]["inputs"].keys():
             raise ValueError(f"Неизвестный вход во взвешивании критерия «{group}».")
@@ -161,7 +228,7 @@ def validate_passport(profile: dict, passport: dict) -> None:
     if modes:
         _validate_weights((settings.get("weight", mode_definitions[mode]["weight"])
                            for mode, settings in modes.items()), "Режимы транспорта")
-    if profile["version"] in SPB_VERSIONS:
+    if profile["version"] == SPB_VERSION or profile.get("building"):
         return
     finance = passport.get("finance", {})
     if not isinstance(finance, dict):
@@ -251,7 +318,8 @@ def _profile_components(before, after):
         reference = right or left
         baseline, scenario = _share(left.get("value")), _share(right.get("value"))
         results.append({
-            **reference, "baseline": baseline, "scenario": scenario, "delta": _delta(baseline, scenario),
+            **reference, "is_estimated": bool(left.get("is_estimated") or right.get("is_estimated")),
+            "baseline": baseline, "scenario": scenario, "delta": _delta(baseline, scenario),
             "value": scenario, "status": "ready" if scenario is not None else "missing",
             "reason": (reference.get("reason") or "Проектное значение отсутствует.") if scenario is None else None,
             "components": _profile_components(left.get("components", []), right.get("components", [])),
@@ -266,6 +334,42 @@ def support_loss(old, new):
     return before - after
 
 
+def support_risk(old, new):
+    loss = support_loss(old, new)
+    if loss is None:
+        return None
+    return max(0, loss)
+
+
+def _support_summary(rows, loss):
+    def matching(values, target):
+        return [key for key, value in values.items() if isclose(value, target, rel_tol=0, abs_tol=1e-14)]
+
+    def snapshot(side):
+        values = {row["id"]: v for row in rows if (v := _share(row[side])) is not None}
+        count = len(values)
+        low, high = min(values.values(), default=None), max(values.values(), default=None)
+        return dict(count=count, mean=fsum(values.values()) / count if count else None,
+                    gap=high - low if count >= 2 else None,
+                    min_groups=matching(values, low), max_groups=matching(values, high),
+                    reason=None if count >= 2 else ("Для разрыва нужны две группы." if count
+                                                    else "Нет полных профилей."))
+
+    before, after = snapshot("baseline"), snapshot("scenario")
+    comparable = all(row["value"] is not None for row in rows
+                     if row["baseline"] is not None or row["scenario"] is not None)
+    losses = {row["id"]: row["value"] for row in rows if row["value"]}
+    return dict(version=SUPPORT_SUMMARY_VERSION, baseline=before, scenario=after,
+                selected_count=len(rows), loss=loss,
+                loss_groups=matching(losses, loss) if loss else [],
+                mean_delta=_delta(before["mean"], after["mean"]) if comparable else None,
+                gap_delta=_delta(before["gap"], after["gap"]) if comparable else None,
+                reason=None if loss is not None else (
+                    "Не выбраны группы." if not rows else
+                    "Различаются группы или состав входов." if not comparable else
+                    "Нет полных профилей всех выбранных групп."))
+
+
 def _social(definition, passport, baseline, scenario):
     rows = []
     for identifier in passport.get("social_groups", []):
@@ -276,7 +380,11 @@ def _social(definition, passport, baseline, scenario):
         details = [state.get("details", []) for state in (old, new)]
         rows.append(_component(
             identifier, {**definition, "name": new.get("name", old.get("name", identifier))}, before, after,
-            raw=loss, original_raw=0 if before is not None else None,
+            raw=loss,
+            original_raw=0 if before is not None else None,
+            loss=max(0, loss) if loss is not None else None,
+            delta=_delta(before, after) if loss is not None else None,
+            is_estimated=bool(old.get("is_estimated") or new.get("is_estimated")),
             reason=("Нужны все четыре компонента поддержки в обоих состояниях." if before is None or after is None
                     else "Состав входов поддержки двух состояний различается или неизвестен."),
             normalization={"type": "baseline_minus_scenario"}, is_synthetic=any(
@@ -289,17 +397,35 @@ def _social(definition, passport, baseline, scenario):
             settlement={"baseline": old.get("settlement"), "scenario": new.get("settlement")},
             components=_profile_components(*details),
         ))
-    before = 0 if rows and all(row["baseline_value"] is not None for row in rows) else None
+    before = (max(row["baseline_value"] for row in rows)
+              if rows and all(row["baseline_value"] is not None for row in rows) else None)
     value = max(row["value"] for row in rows) if rows and all(row["value"] is not None for row in rows) else None
     winners = [row["id"] for row in rows if value is not None and row["value"] == value]
-    return (value, before, _missing_reason(rows, "В задании не выбраны социальные группы.")), rows, {"max_groups": winners}
+    extra = {"max_groups": winners, "support_summary": _support_summary(rows, value)}
+    if baseline.local_support:
+        extra["areas"] = {}
+        for area, old in baseline.local_support.items():
+            current = scenario.local_support[area]
+            groups = [{"id": key, "name": item["name"], "baseline": item["value"],
+                       "scenario": current[key]["value"], "delta": _delta(item["value"], current[key]["value"])
+                       if support_loss(item, current[key]) is not None else None,
+                       "value": support_risk(item, current[key])}
+                      for key, item in old.items()]
+            scores = [item["value"] for item in groups]
+            area_loss = max(scores) if scores and None not in scores else None
+            extra["areas"][area] = {"groups": groups, "value": area_loss,
+                                    "support_summary": _support_summary(groups, area_loss)}
+    return (value, before, _missing_reason(rows, "В задании не выбраны социальные группы.")), rows, extra
 
 
-def _environment(inputs, baseline, scenario, contour):
+def _environment(inputs, baseline, scenario, contour, pilot=False):
     old, new = baseline.environment, scenario.environment
     area = float(contour.area) if contour is not None else None
     polygons_supplied = "natural_areas" in old and "natural_areas" in new and area is not None
-    if polygons_supplied:
+    impact = new.get("occupation") if pilot else None
+    if impact:
+        take, area, take_source = (impact.get(k) for k in ("new_m2", "project_area_m2", "source"))
+    elif polygons_supplied:
         existing, preserved = (union_all(state["natural_areas"]).intersection(contour) for state in (old, new))
         take = float(existing.difference(preserved).area)
         take_source = {"baseline": old.get("source"), "scenario": new.get("source"), "method": "разность природных территорий"}
@@ -311,11 +437,11 @@ def _environment(inputs, baseline, scenario, contour):
     damage_unit = new.get("damage_unit")
     units_match = damage_unit and damage_unit == new.get("reference_damage_unit", damage_unit)
     same_period = new.get("period") == new.get("reference_period", new.get("period"))
-    damage = _number(new.get("expected_damage")) if new.get("source") and units_match and same_period else None
+    damage = _number(new.get("expected_damage")) if new.get("source") and damage_unit else None
     if damage is not None and damage < 0:
         damage = None
     reference = _number(new.get("reference_damage"))
-    ratios = territory_effects(take, area, damage, reference)
+    ratios = territory_effects(take, area, damage if units_match and same_period else None, reference)
     is_synthetic = new.get("is_synthetic", False)
     rows = [
         _component(
@@ -328,12 +454,79 @@ def _environment(inputs, baseline, scenario, contour):
         _component(
             "damage", inputs["damage"], 0 if ratios["ked"] is not None else None, ratios["ked"],
             raw=ratios["ked"], original_raw=0 if ratios["ked"] is not None else None,
-            reason="Нужны дополнительный ущерб, источник и положительная база в сопоставимых единицах.",
-            normalization={"numerator": damage, "denominator": reference, "unit": new.get("damage_unit")},
+            reason=("Нет положительной исходной нагрузки на парки." if new.get("damage_estimate")
+                    else "Нужны дополнительный ущерб, источник и положительная база в сопоставимых единицах."),
+            damage_estimate=new.get("damage_estimate"),
+            normalization={"numerator": damage, "denominator": reference, "unit": damage_unit,
+                           "reference_unit": new.get("reference_damage_unit", damage_unit)},
             source=new.get("source"), damage_parts=new.get("damage_parts"), is_synthetic=is_synthetic,
         ),
     ]
+    if pilot:
+        def pair(b, s):
+            return dict(baseline=b, scenario=s, source=take_source, is_estimated=bool(impact and impact.get("is_estimated")))
+        extra = {"occupation": impact, "measurements": {}}
+        if impact:
+            extra["measurements"] = {
+                "nature:area": pair(impact["natural_m2"], impact["natural_m2"]),
+                "nature:occupied": pair(impact["baseline_m2"], impact["project_m2"]),
+                "nature:lost": dict(pair(0, take), layer_id="land_take"),
+                "nature:released": pair(0, impact["released_m2"]),
+                "nature:share": pair(0 if impact["natural_m2"] else None, impact["nature_share"])}
+        elif take is not None:
+            extra["measurements"]["nature:lost"] = pair(0, take)
+        # В профиле проекта (4) и (5) входят в итог независимо.
+        return (None, None, None), rows, extra
     return _summary(rows, "Отсутствуют экологические входы."), rows, {}
+
+
+def _building_transport(definition, inputs, passport, transport, method):
+    rows, measurements = [], {}
+    for mode in method["modes"]:
+        cfg = passport.get("transport", {}).get(mode, {})
+        pair = transport.get(mode, {})
+        b, s = (pair.get(k, {}) for k in ("baseline", "scenario"))
+        pb, ps = (pair.get("population_" + k, {}) for k in ("baseline", "scenario"))
+        a, z = _share(pb.get("within_share")), _share(ps.get("within_share"))
+        change = _delta(b.get("minutes"), s.get("minutes"))
+        scale = _positive(cfg.get("delay_scale_minutes"))
+        source = cfg.get("source")
+        delay = _clip(change / scale) if change is not None and scale and source else None
+        isolated = (b.get("reachable_share") == 1 and s.get("reachable_share") == 0
+                    and a is not None and z is not None and source)
+        reason = pair.get("reason") or pb.get("reason") or ps.get("reason")
+        if not cfg:
+            reason = "В задании нет параметров режима."
+        elif not source or not scale:
+            reason = reason or "Нужны положительная шкала задержки и источник параметров."
+        components = []
+        for key, left, right, score in (
+            ("reachable", pb.get("reachable_share"), ps.get("reachable_share"), None),
+            ("within", a, z, 1-z if z is not None else None),
+            ("time", b.get("minutes"), s.get("minutes"), delay),
+        ):
+            spec = {**inputs[key], "weight": None, "required": key != "reachable"}
+            if key == "reachable":
+                score = 1-right if right is not None else None
+            if key == "within":
+                spec["name"] = "Доступность жителям за заданное время"
+            components.append(_component(key, spec, left, right, raw=score, reason=reason,
+                                         normalization={"threshold_minutes": pair.get("threshold_minutes"),
+                                                        "scale": scale if key == "time" else None}))
+            measurements[f"{mode}:{key}"] = dict(baseline=left, scenario=right, reason=reason, source=source,
+                                                 is_estimated=bool(cfg.get("delay_source")))
+        loss = max(0., a-z) if a is not None and z is not None else None
+        value = (1. if isolated else (1-z + loss + delay)/3
+                 if loss is not None and delay is not None else None)
+        rows.append(_component(mode, {**definition["modes"][mode], "unit": "б.р.", "required": True,
+                                     "weight": 1 / len(method["modes"])},
+                               (1-a)/3 if a is not None else None, value, raw=value,
+                               original_raw=(1-a)/3 if a is not None else None, loss=loss, delay=delay,
+                               reason=reason or "Нет сопоставимых маршрутов или жителей.",
+                               components=components, comparison=pair, source=source, is_estimated=bool(cfg.get("delay_source"))))
+    value, before, _ = _summary(rows, "Нет режимов транспорта.")
+    missing = [f"{row['name']}: {row['reason']}" for row in rows if row["value"] is None]
+    return (value, before, " ".join(missing) or None), rows, {"measurements": measurements}
 
 
 def _transport(definition, inputs, passport, transport):
@@ -409,7 +602,7 @@ def _rule_summary(statuses, available):
                    "violation_ratio": violations / verified if verified else None}
 
 
-def _legal(definition, passport, baseline, scenario):
+def _legal(definition, passport, baseline, scenario, pilot):
     rows = []
     all_states = [[], []]
     all_complete = [True, True]
@@ -417,11 +610,16 @@ def _legal(definition, passport, baseline, scenario):
     rules = passport.get("rules", [])
     mandatory_rules = any(rule.get("mandatory", True) for rule in rules)
     states = (baseline, scenario)
-    objects = [{str(obj["id"]): obj for obj in state.buildings or []} for state in states]
+    buildings = [{str(obj["id"]): obj for obj in state.buildings or []} for state in states]
     missing = [set(map(str, state.missing_building_blocks)) for state in states]
     for data in rules:
+        block_rule = pilot and (data.get("level") == "block" or data["field"] in {"fsi", "gsi"})
+        objects = ([{str(row["id"]): row for row in state.block_metrics} for state in states]
+                   if block_rule else buildings)
         scope = set(map(str, data.get("block_ids") or []))
         rule = {**data, "block_ids": scope}
+        if pilot and rule["field"] == "restricted_m2":
+            rule["field"] += ":" + rule["id"]
         mandatory = data.get("mandatory", True)
         incomplete = [blocks & scope if scope else blocks for blocks in missing]
         complete = [state.buildings is not None and not blocks for state, blocks in zip(states, incomplete)]
@@ -450,6 +648,10 @@ def _legal(definition, passport, baseline, scenario):
                                   "resolved" if left[0] == "violated" and right[0] in {"compliant", "not_applicable"} else None),
                 version=rule["version"], source=rule["source"], is_synthetic=rule.get("is_synthetic", False),
             ))
+        if pilot:
+            for index in range(len(states)):
+                if not any(s != "not_applicable" for s in statuses[index]):
+                    complete[index] = False
         if mandatory:
             for index in range(len(states)):
                 all_states[index].extend(statuses[index])
@@ -464,6 +666,7 @@ def _legal(definition, passport, baseline, scenario):
             reason="Не все применимые проверки обеспечены данными.", components=checks,
             normalization={"type": rule["operator"], "limit": rule["limit"], "unit": rule["unit"]},
             scope=data.get("block_ids"), version=rule["version"], source=rule["source"],
+            field=data["field"], level="block" if block_rule else "building",
             counts={"baseline": old_counts, "scenario": new_counts}, is_synthetic=rule.get("is_synthetic", False),
             missing_building_blocks={key: sorted(blocks) for key, blocks in zip(("baseline", "scenario"), incomplete)},
         ))
@@ -477,8 +680,14 @@ def _legal(definition, passport, baseline, scenario):
     }[new_value]
     reason = ("В паспорте отсутствуют обязательные правила." if not mandatory_rules
               else "Не все обязательные проверки обеспечены данными.")
+    measurements = {}
+    if pilot:
+        measurements["legal:violations"] = dict(
+            baseline=old_counts["violated"] if old_counts["checked"] else None,
+            scenario=new_counts["violated"] if new_counts["checked"] else None,
+            reason=reason, source=", ".join(dict.fromkeys(r["source"] for r in rules)))
     return (new_value, old_value, reason), rows, {
-        "admissibility": admissibility, "admissibility_label": label,
+        "measurements": measurements, "admissibility": admissibility, "admissibility_label": label,
         "counts": {"baseline": old_counts, "scenario": new_counts},
         "missing_building_blocks": {key: sorted(blocks) for key, blocks in zip(("baseline", "scenario"), included)},
     }
@@ -572,7 +781,8 @@ def _capitalization(inputs, data):
             comparable={"baseline": known_before, "scenario": known_after, "delta": _delta(known_before, known_after)},
         ))
     total = rows[0]
-    return (total["value"], total["baseline_value"], total["reason"]), rows, {}
+    return (total["value"], total["baseline_value"], total["reason"]), rows, {
+        "is_estimated": total["value"] is not None}
 
 
 def _mark_synthetic(rows, synthetic):
@@ -591,10 +801,12 @@ def evaluate_risks(profile: dict, passport: dict, baseline: RiskState, scenario:
         "goals": (((None, None, None), [], {"status": "disabled"}) if "goals" in disabled
                   else _goals(inputs["goals"]["goal"], passport, baseline, scenario)),
         "social": _social(inputs["social"]["support"], passport, baseline, scenario),
-        "environment": _environment(inputs["environment"], baseline, scenario, contour),
-        "transport": _transport(profile["groups"]["transport"], inputs["transport"], passport, transport),
-        "legal": _legal(inputs["legal"]["rule"], passport, baseline, scenario),
-        "investment": (_capitalization(inputs["investment"], capitalization or {}) if profile["version"] in SPB_VERSIONS
+        "environment": _environment(inputs["environment"], baseline, scenario, contour, profile.get("building")),
+        "transport": (_building_transport(profile["groups"]["transport"], inputs["transport"], passport,
+                                          transport, profile["building"]) if profile.get("building")
+                      else _transport(profile["groups"]["transport"], inputs["transport"], passport, transport)),
+        "legal": _legal(inputs["legal"]["rule"], passport, baseline, scenario, bool(profile.get("building"))),
+        "investment": (_capitalization(inputs["investment"], capitalization or {}) if profile["version"] == SPB_VERSION or profile.get("building")
                        else _investment(inputs["investment"], passport, baseline, scenario)),
     }
     rows = []
@@ -608,7 +820,8 @@ def evaluate_risks(profile: dict, passport: dict, baseline: RiskState, scenario:
             "status": "ready" if value is not None else "missing", "reason": reason if value is None else None,
             "scale": profile["scale"], "direction": profile["direction"], "source": profile["source"],
             "aggregation": profile["groups"][identifier]["aggregation"], "components": components,
-            "methodology_version": profile["version"], "pilot": bool(profile.get("pilot")),
+            "is_estimated": any(row.get("is_estimated") for row in components),
+            "methodology_version": profile.get("building", profile)["version"], "pilot": bool(profile.get("pilot")),
             "is_synthetic": synthetic or any(row["is_synthetic"] for row in components), **extra,
         })
     return rows

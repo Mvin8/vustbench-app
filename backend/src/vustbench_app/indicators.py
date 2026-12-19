@@ -8,6 +8,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from vustbench_core.scenario_provision import METHOD as PROVISION_METHOD
 from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.datasets import fingerprint
 from vustbench_core.aggregation import mean_available, provision_ratios
@@ -123,6 +124,13 @@ class IndicatorStore:
         return {row["name"]: row for row in load_catalog(
             self.settings.data_dir, policies=self.profile["service_policies"])}
 
+    @cached_property
+    def block_provision(self):
+        if self.profile.get("provision_method") == PROVISION_METHOD:
+            from .block_provision import BlockProvision
+            return BlockProvision(self)
+        return None
+
     def social_services(self) -> list[dict[str, Any]]:
         path = self.settings.configuration("social_support.json")
         if not path.is_file():
@@ -178,6 +186,8 @@ class IndicatorStore:
                     run_id=run["id"] if run else None)
 
     def service_rows(self):
+        if self.block_provision is not None:
+            return self.block_provision.services()
         runs = self.runs.list()
         return [self._component(d, self.latest(d, runs), runs) for d in self.service_definitions()]
 
@@ -286,6 +296,12 @@ class IndicatorStore:
             path = self.settings.data_dir / "services" / f"{service}.geojson"
             version.update(mode="walk", graph=self._graph_version(),
                            data=self._data_version(service) if path.is_file() else None)
+        if self.profile.get("provision_method") == PROVISION_METHOD and (
+                definition["calculator"] == "city_extent" or definition.get("result_field") in ("1.3", "1.4", "1.5", "1.6")):
+            from vustbench_core.footprints import VERSION
+            version["areas"] = VERSION
+            if definition.get("method") == "potential":
+                version["restrictions"] = self._file_version(self.settings.data_dir / "scenario_passport.json")
         return version
 
     def _service_gap(self, definition: dict, runs: list[dict] | None) -> tuple[str, str]:
@@ -327,6 +343,8 @@ class IndicatorStore:
 
     def resolve(self, definition: dict[str, Any], runs=None, synthetic_runs=None) -> dict[str, Any]:
         calculator = definition["calculator"]
+        if provision_services(definition) and self.block_provision is not None:
+            return self.block_provision.row(definition)
         sources = self.provision_sources(definition, runs, synthetic_runs)
         run = sources[0][1] if len(sources) == 1 else None
         is_synthetic = any(source is self.synthetic for source, _ in sources)
@@ -500,15 +518,52 @@ class IndicatorStore:
             return {"items": items}
         from .supplemental import supplement
         supplemental = supplement(self, items)
-        self.attach_layers(items, {d["id"]: d for d in self.definitions()})
+        from vustbench_core.indicator_links import block_catalog, catalog_assessment, dependencies, project_catalog
+        from .criteria import city_profiles
+        from . import land
+
+        definitions = {d["id"]: d for d in self.definitions()}
+        self.attach_layers(items, definitions)
+        assessment, derived, typology = [], [], []
+        assessment_groups, versions = {}, {}
+        paths = [self.settings.configuration(name) for name in
+                 ("indicators.json", "social_support.json", "scenario_risk.json")]
+        if all(path.is_file() for path in paths):
+            catalog, support, profile = [json.loads(p.read_text(encoding="utf-8-sig")) for p in paths]
+            bp = self.block_provision
+            if bp and catalog.get("project_inputs") and profile.get("project_evaluation"):
+                from vustbench_core.footprints import VERSION as area_version
+                versions = dict(provision_method=bp.inputs["method"], provision_version=bp.version,
+                                area_version=area_version, assessment_version=profile["project_evaluation"]["version"])
+                assessment_groups = catalog.get("assessment_groups", {})
+                groups = [n["id"] for n in support["nodes"] if n["operation"] == "k_sd"]
+                active = block_catalog(support, groups, bp.layers, catalog)["inputs"]
+                versions["profile_services"] = sorted({row["service"] for row in active if row["service"]})
+                comparison = project_catalog(catalog, support, bp.available, groups, profile["project_evaluation"])
+                assessment = catalog_assessment(items, comparison)
+                typology = city_profiles(support, bp)
+                derived = land.city_metrics(self.settings) + [self.resolve(d) for d in self.block_definitions()]
+                fire = bp.fire_access()
+                if any(c["available"] for c in fire["details"]["components"]):
+                    fire["groups"] = [dict(name="Доступность служб", number="")]
+                    derived.append(fire)
+                for key, (section, name, unit, _) in profile["project_evaluation"]["measurements"].items():
+                    derived.append(dict(id=key, name=name, unit=unit, groups=[dict(name=section, number="")],
+                                        number="", precision=3, scale=1, map=None, run_id=None, value=None,
+                                        status="not_applicable", reason="Для сравнения нужен проект."))
+                for row in derived:
+                    row["dependencies"] = dependencies(comparison, row["id"])
         services = self.service_rows()
-        return dict(items=items, services=services, profile=self.profile["version"], supplemental=supplemental,
+        return dict(items=items, derived=derived, typology=typology, assessment=assessment, assessment_groups=assessment_groups,
+                    services=services, profile=self.profile["version"], supplemental=supplemental, **versions,
                     coverage={"indicators": len(items), "available": sum(r["value"] is not None for r in items),
                               "estimated": sum(r["is_estimated"] for r in items),
                               "missing": sum(r["value"] is None for r in items), "services": len(services),
                               "services_available": sum(r["value"] is not None for r in services)})
 
     def selected(self, identifier: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        if identifier == "access:fire" and self.block_provision is not None:
+            return {"calculator": "access"}, self.block_provision.fire_access()
         definition = next((item for item in self.definitions() + self.block_definitions() if item["id"] == identifier), None)
         if definition is None:
             raise KeyError(identifier)

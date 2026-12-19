@@ -12,8 +12,8 @@ html, body, #root {
 
 .app-header {
   height: auto;
-  min-height: 64px;
-  padding: 12px 24px;
+  min-height: 56px;
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -37,7 +37,8 @@ html, body, #root {
   overflow: hidden;
 }
 
-.app-sidebar {
+.app-layout .app-sidebar {
+  transition: none;
   height: 100%;
   overflow: hidden;
   border-left: 1px solid #f0f0f0;
@@ -94,22 +95,45 @@ html, body, #root {
   gap: 12px;
 }
 
-.score-track {
-  flex: 1;
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: 8px;
-  border-radius: 4px;
+.score-scale, .efficiency {
+  font-variant-numeric: tabular-nums;
 }
 
-.score-marker {
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border: 2px solid;
-  border-radius: 50%;
-  transform: translateX(-50%);
+.score-scale .ant-typography {
+  white-space: nowrap;
+  min-width: 4em;
+  text-align: right;
+}
+
+.risk-column {
+  width: 25%;
+}
+
+.score-caption {
+  padding: 8px;
+}
+
+.efficiency {
+  container-type: inline-size;
+}
+
+@container (max-width: 530px) {
+  .risk-column .ant-progress {
+    display: none;
+  }
+
+  .risk-column {
+    width: auto;
+  }
+
+  .efficiency .ant-table-cell {
+    padding-inline: 3px !important;
+    overflow-wrap: anywhere;
+  }
+
+  .efficiency .ant-space-horizontal {
+    flex-wrap: wrap;
+  }
 }
 
 .score-heading {
@@ -142,16 +166,26 @@ html, body, #root {
   max-height: 320px;
 }
 
-.indicator-sections th {
-  white-space: nowrap;
+.indicator-tools {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  padding: 12px 0;
+  margin-top: -12px;
 }
 
-.indicator-sections .ant-collapse-content-box {
-  padding: 0 0 12px !important;
-}
-
-.indicator-sections .ant-collapse-header-text {
+.indicator-sections .indicator-heading {
+  justify-content: flex-start;
+  height: auto;
+  padding: 10px 12px;
   font-weight: 600;
+  white-space: normal;
+  text-align: left;
+}
+
+.indicator-sections .ant-table-cell {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .mobile-sidebar .ant-drawer-body {
@@ -203,10 +237,13 @@ html, body, #root {
   right: 10px;
 }
 
-.map-selection {
+.map-impact, .map-selection {
   position: absolute;
   bottom: 36px;
   left: 12px;
+}
+
+.map-selection {
   width: 340px;
   max-width: calc(100% - 24px);
   max-height: calc(100% - 48px);
@@ -255,5 +292,101 @@ html, body, #root {
   }
   .map-top-left .ant-card-body {
     padding: 10px;
+  }
+}
+
+.block-chooser {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.block-profile .support-profile svg {
+  max-height: clamp(222px, 30vh, 295px);
+}
+
+.block-profile .ant-table-cell {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .block-profile .ant-table-cell {
+    padding-inline: 4px !important;
+  }
+}
+
+.block-profile .profile-link {
+  white-space: normal;
+  height: auto;
+  text-align: left;
+  padding-inline: 0;
+  max-width: 100%;
+}
+
+.workspace-title {
+  min-width: 0;
+}
+.workspace-title .brand {
+  flex: none;
+}
+.map-zoom-actions {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+}
+.map-bottom-left {
+  position: absolute;
+  left: 14px;
+  bottom: 36px;
+  width: min(332px, calc(100% - 28px));
+}
+.map-bottom-left .ant-space-vertical {
+  width: 100%;
+}
+.block-profile .ant-table-cell:not(:first-child) {
+  white-space: nowrap;
+}
+.block-profile .ant-card-head {
+  min-height: 36px;
+}
+.block-profile .support-profile .ant-card-body {
+  padding-block: 6px;
+}
+.block-profile .ant-table-cell .ant-btn {
+  max-width: 100%;
+}
+@media (max-width: 480px) {
+  .map-zoom-actions {
+    top: 10px;
+    left: 10px;
+  }
+  .map-zoom-actions button {
+    padding-inline: 8px;
+  }
+  .map-zoom-actions .ant-btn-icon {
+    display: none;
+  }
+  .mobile-sidebar .sidebar-scroll {
+    padding: 12px 10px;
+  }
+  .mobile-sidebar .block-risk > .ant-card-body {
+    padding-inline: 6px;
+  }
+  .mobile-sidebar .land-comparison .ant-table.ant-table-small .ant-table-cell {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  .mobile-sidebar .land-comparison .ant-typography {
+    font-size: inherit;
+  }
+  .mobile-sidebar .block-profile .ant-table-cell {
+    font-size: 12px;
+  }
+  .mobile-sidebar .block-profile .ant-table-cell button {
+    font-size: inherit;
+    padding-inline: 0;
+  }
+  .mobile-sidebar .block-profile .support-profile .ant-card-head {
+    padding-inline: 8px;
   }
 }

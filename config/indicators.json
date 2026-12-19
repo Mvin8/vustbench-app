@@ -1,8 +1,40 @@
 ﻿{
     "version":  1,
     "city_only":  true,
+    "assessment_groups": {
+        "Территория и застройка": ["1", "3", "4", "7", "8", "Застройка кварталов", "Ограничения"],
+        "Социальная инфраструктура": ["9", "Доступность служб"],
+        "Экология": ["2", "Экологические изменения"],
+        "Транспорт": ["6", "Маршруты"],
+        "Экономика и капитализация земли": ["5", "Капитализация земли"]
+    },
+    "project_inputs": {
+        "land_take": ["indicator:1", "indicator:3", "indicator:5", "indicator:6", "indicator:12", "nature:area", "nature:occupied", "nature:lost"],
+        "changes": ["indicator:1", "indicator:3", "indicator:4", "indicator:6", "indicator:16", "floor_area", "fsi", "blocks:building_count", "blocks:footprint_area", "blocks:gsi", "blocks:living_area", "blocks:mxi", "demolition", "construction"],
+        "damage": ["indicator:12", "indicator:14", "floor_area", "expected_damage", "reference_damage"],
+        "investment": ["indicator:1", "indicator:16", "blocks:footprint_area", "floor_area", "blocks:living_area", "blocks:non_living_area", "fsi", "blocks:gsi", "blocks:mxi", "blocks:mean_storeys", "land_value", "land_value_per_sqm", "land_change_pct"]
+    },
+    "building_comparison": {
+        "additional": ["floor_area", "fsi", "blocks:building_count", "blocks:building_density", "blocks:footprint_area", "blocks:gsi", "blocks:mean_storeys", "blocks:living_area", "blocks:non_living_area", "land_value", "land_value_per_sqm", "land_change_pct"],
+        "measurements": {
+            "nature:area": ["Экологические изменения", "Площадь исходных природных участков в проекте", "м²", "environment"],
+            "nature:occupied": ["Экологические изменения", "Занятая природная территория", "м²", "environment"],
+            "nature:lost": ["Экологические изменения", "Новое занятие природной территории", "м²", "environment"],
+            "nature:released": ["Экологические изменения", "Освобождённая природная территория", "м²", "environment"],
+            "nature:share": ["Экологические изменения", "Доля утраты в площади природных участков", "б.р.", "environment"],
+            "legal:violations": ["Ограничения", "Выявленные нарушения обязательных правил", "шт.", "legal"],
+            "walk:time": ["Маршруты", "Время пешего пути по сопоставимым парам", "мин", "transport"],
+            "car:time": ["Маршруты", "Время поездки по сопоставимым парам", "мин", "transport"],
+            "walk:within": ["Маршруты", "Пешая доступность в пределах норматива", "б.р.", "transport"],
+            "car:within": ["Маршруты", "Автомобильная доступность за заданное время", "б.р.", "transport"]
+        }
+    },
     "city_profile": {
         "version": "city-estimates-1",
+        "hidden_groups": ["4"],
+        "provision_method": "objectnat-buildings-1",
+        "demand_scales": {"library": 500, "circus": 500, "museum": 1000, "orphanage": 500, "zoo": 500},
+        "norm_aliases": {"orphanage": "social_facility"},
         "group_method": "mean_available",
         "estimates": {
             "indicator:2": {
@@ -67,7 +99,8 @@
             "blood_center": "центры крови",
             "preventive_health_center": "центры профилактики",
             "preventive_clinic": "профилактические клиники",
-            "canteen": "столовые",
+            "bakery": "пекарни",
+            "orphanage": "детские дома-интернаты",
             "cafe": "кафе",
             "restaurant": "рестораны",
             "bar": "бары",
@@ -80,10 +113,10 @@
     "calculations": {
         "indicator:1": {"method": "area", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"]}, "unit": "кв.км.", "source": "Есть", "basis": "Кварталы. Площадь объединения C в м² / 10⁶, без перекрытий", "role": "Контур, экология", "update": "Контур фиксирован. При смене границ новая база и пересчёт всех пространственных строк."},
         "indicator:2": {"method": "occupation", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["block_id"]}, "unit": "%", "source": "Оценка", "basis": "Здания и кварталы. 100 × площадь U / площадь C по §3", "role": "Территория", "update": "Здания → перепривязать и обновить долю занятых кварталов."},
-        "indicator:3": {"method": "potential", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["block_id"], "zones": ["geometry", "code"], "classes": ["land_use"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Свободная часть F в жилых и деловых зонах D, км² по §3", "role": "Территория", "update": "Здания или зоны → пересечь свободные кварталы с жилыми и деловыми зонами."},
-        "indicator:4": {"method": "potential", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["block_id"], "zones": ["geometry", "code"], "classes": ["land_use"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Застроенная часть U в D, км² по §3", "role": "Территория", "update": "Здания или зоны → пересечь занятые кварталы с жилыми и деловыми зонами."},
-        "indicator:5": {"method": "occupation", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["block_id"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь F по §3 в км²", "role": "Территория", "update": "Здания → пересобрать дополнение занятой площади."},
-        "indicator:6": {"method": "occupation", "version": "1", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["block_id"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь U по §3 в км²", "role": "Территория", "update": "Здания → обновить объединение занятых кварталов."},
+        "indicator:3": {"method": "potential", "version": "building-footprints-2", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["geometry"], "zones": ["geometry", "code"], "classes": ["land_use"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь жилых и деловых зон вне пятен зданий внутри контура за вычетом известных ограничений, км²", "role": "Территория", "update": "Пересчитать свободную часть при изменении пятен, зон или ограничений.", "optional": {"restrictions": ["geometry"]}},
+        "indicator:4": {"method": "potential", "version": "building-footprints-2", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["geometry"], "zones": ["geometry", "code"], "classes": ["land_use"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь жилых и деловых зон внутри пятен зданий и контура за вычетом известных ограничений, км²", "role": "Территория", "update": "Пересчитать застроенную часть при изменении пятен, зон или ограничений.", "optional": {"restrictions": ["geometry"]}},
+        "indicator:5": {"method": "occupation", "version": "building-footprints-2", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["geometry"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь контура за вычетом объединения пятен зданий, км²", "role": "Территория", "update": "При изменении пятен вычесть площадь их объединения из площади контура."},
+        "indicator:6": {"method": "occupation", "version": "building-footprints-2", "period": "snapshot", "level": "territory", "required": {"blocks": ["geometry"], "buildings": ["geometry"]}, "unit": "кв.км.", "source": "Оценка", "basis": "Площадь объединения пятен зданий внутри контура, км²", "role": "Территория", "update": "При изменении зданий объединить их пятна и пересечь с контуром."},
         "indicator:7": {"method": "survey", "version": "1", "period": "year", "level": "territory", "required": {"environment_poll": ["satisfied", "responses"]}, "unit": "б.р.", "source": "Входы", "basis": "Опрос о среде. Довольные / ответившие на вопрос", "role": "Контекст", "update": "Новая волна опроса с сопоставимой выборкой."},
         "indicator:8": {"method": "commissioned", "version": "1", "period": "year", "level": "territory", "required": {"construction": ["year", "floor_area"]}, "unit": "кв.м.", "source": "Входы", "basis": "Реестр ввода. Сумма поэтажных площадей введённых зданий за год, по уникальным ID", "role": "Строительство", "update": "Реестр ввода или даты, площади и ID проектных вводов. Не считать весь фонд вводом."},
         "indicator:9": {"method": "survey", "version": "1", "period": "year", "level": "territory", "required": {"spaces": ["compliant", "examined"]}, "unit": "б.р.", "source": "Входы", "basis": "Обследование пространств. Соответствующие утверждённому стандарту / обследованные", "role": "Контекст", "update": "Обследование или пересчёт трёх признаков остановок при обновлении слоя."},
@@ -182,15 +215,15 @@
         "provision:pitch": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Есть", "basis": "q(pitch)", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["pitch"], "components": {"pitch": {"service_pitch": ["node", "capacity"], "norm_pitch": ["demand", "accessibility"]}}},
         "provision:stadium": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(stadium)", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["stadium"], "components": {"stadium": {"service_stadium": ["node", "capacity"], "norm_stadium": ["demand", "accessibility"]}}},
         "indicator:104": {"method": "survey", "version": "1", "period": "year", "level": "territory", "required": {"sport_poll": ["satisfied", "responses"]}, "unit": "б.р.", "source": "Входы", "basis": "Опрос спорта. Довольные условиями / ответившие", "role": "Контекст", "update": "Новая сопоставимая волна опроса об условиях занятий."},
-        "indicator:105": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(orphanage)", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["orphanage"], "components": {"orphanage": {"service_orphanage": ["node", "capacity"], "norm_orphanage": ["demand", "accessibility"]}}},
+        "indicator:105": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(orphanage), пилотный норматив social_facility BlocksNet", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["orphanage"], "components": {"orphanage": {"service_orphanage": ["node", "capacity"], "norm_orphanage": ["demand", "accessibility"]}}},
         "indicator:106": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(nursing_home)", "role": "Сервис", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["nursing_home"], "components": {"nursing_home": {"service_nursing_home": ["node", "capacity"], "norm_nursing_home": ["demand", "accessibility"]}}},
         "indicator:107": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(social_service_center)", "role": "Сервис", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["social_service_center"], "components": {"social_service_center": {"service_social_service_center": ["node", "capacity"], "norm_social_service_center": ["demand", "accessibility"]}}},
         "indicator:108": {"method": "volunteers", "version": "1", "period": "year", "level": "territory", "required": {"volunteers": ["person"], "accounts": ["population"]}, "unit": "%", "source": "Входы", "basis": "Учёт добровольцев. 100 × уникальные жители-участники за период / N", "role": "Контекст", "update": "Реестр волонтёров и население за тот же период."},
         "provision:hotel": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Есть", "basis": "q(hotel)", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["hotel"], "components": {"hotel": {"service_hotel": ["node", "capacity"], "norm_hotel": ["demand", "accessibility"]}}},
         "indicator:110": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "q(tourist_base)", "role": "Сервис", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["tourist_base"], "components": {"tourist_base": {"service_tourist_base": ["node", "capacity"], "norm_tourist_base": ["demand", "accessibility"]}}},
-        "indicator:111": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Оценка", "basis": "Среднее q по доступным типам (restaurant, cafe, canteen, bar)", "role": "Поддержка (restaurant, cafe, bar)", "update": "Пересчитать затронутые типы по §2, обновить состав и равное среднее.", "services": ["restaurant", "cafe", "canteen", "bar"], "components": {"restaurant": {"service_restaurant": ["node", "capacity"], "norm_restaurant": ["demand", "accessibility"]}, "cafe": {"service_cafe": ["node", "capacity"], "norm_cafe": ["demand", "accessibility"]}, "canteen": {"service_canteen": ["node", "capacity"], "norm_canteen": ["demand", "accessibility"]}, "bar": {"service_bar": ["node", "capacity"], "norm_bar": ["demand", "accessibility"]}}},
+        "indicator:111": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Оценка", "basis": "Среднее q по доступным типам (restaurant, cafe, bakery, bar)", "role": "Поддержка (restaurant, cafe, bakery, bar)", "update": "Пересчитать затронутые типы по §2, обновить состав и равное среднее.", "services": ["restaurant", "cafe", "bakery", "bar"], "components": {"restaurant": {"service_restaurant": ["node", "capacity"], "norm_restaurant": ["demand", "accessibility"]}, "cafe": {"service_cafe": ["node", "capacity"], "norm_cafe": ["demand", "accessibility"]}, "bakery": {"service_bakery": ["node", "capacity"], "norm_bakery": ["demand", "accessibility"]}, "bar": {"service_bar": ["node", "capacity"], "norm_bar": ["demand", "accessibility"]}}},
         "indicator:112": {"method": "economy", "version": "1", "period": "year", "level": "territory", "required": {"accounts": ["tourism", "total"]}, "unit": "%", "source": "Входы", "basis": "Счета туризма. 100 × добавленная стоимость туризма / ВВП той же территории и периода", "role": "Экономика", "update": "Обновить отраслевой и общий продукт на одной территории."},
-        "indicator:113": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "Среднее q по доступным типам (fire_station, fire_rescue_post)", "role": "Поддержка (fire_station)", "update": "Пересчитать затронутые типы по §2, обновить состав и равное среднее.", "services": ["fire_station", "fire_rescue_post"], "components": {"fire_station": {"service_fire_station": ["node", "capacity"], "norm_fire_station": ["demand", "accessibility"]}, "fire_rescue_post": {"service_fire_rescue_post": ["node", "capacity"], "norm_fire_rescue_post": ["demand", "accessibility"]}}},
+        "indicator:113": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Входы", "basis": "Нет нормативов BlocksNet для пожарных объектов. Доступность рассчитывается отдельно.", "role": "Доступность отдельно", "update": "Пересчитать затронутые типы по §2, обновить состав и равное среднее.", "services": ["fire_station", "fire_rescue_post"], "components": {"fire_station": {"service_fire_station": ["node", "capacity"], "norm_fire_station": ["demand", "accessibility"]}, "fire_rescue_post": {"service_fire_rescue_post": ["node", "capacity"], "norm_fire_rescue_post": ["demand", "accessibility"]}}},
         "provision:police": {"method": "provision", "version": "1", "period": "snapshot", "level": "territory", "required": {"buildings": ["node", "population"], "nodes": ["geometry"], "walk": ["u", "v", "minutes"]}, "unit": "б.р.", "source": "Есть", "basis": "q(police)", "role": "Поддержка", "update": "Спрос, объекты типа, вместимость, норматив или сеть → заново распределить спрос по §2.", "services": ["police"], "components": {"police": {"service_police": ["node", "capacity"], "norm_police": ["demand", "accessibility"]}}}
     },
     "block_metrics": {
@@ -200,6 +233,7 @@
             "building_count": {"name": "Количество зданий", "unit": "шт.", "precision": 0},
             "building_density": {"name": "Плотность размещения зданий", "unit": "зданий/га", "precision": 2},
             "footprint_area": {"name": "Площадь застройки", "unit": "м²", "precision": 0, "missing": "Не указана площадь застройки части зданий."},
+            "mxi": {"name": "Доля жилой площади (MXI)", "unit": "б.р.", "precision": 3, "missing": "Нужны жилая и положительная поэтажная площади."},
             "gsi": {"name": "Коэффициент застроенности (GSI)", "unit": "б.р.", "precision": 3, "missing": "Не указана площадь застройки части зданий."},
             "floor_area": {"name": "Поэтажная площадь", "unit": "м²", "precision": 0, "missing": "Не удалось определить поэтажную площадь части зданий."},
             "fsi": {"name": "Коэффициент интенсивности застройки (FSI)", "unit": "б.р.", "precision": 3, "missing": "Не удалось определить поэтажную площадь части зданий."},
@@ -2533,8 +2567,7 @@
                            "calculator":  "service_provision_group",
                            "result_field":  "provision_ratio",
                            "precision":  3,
-                           "services":  ["restaurant", "cafe", "canteen", "bar"],
-                           "hide_unavailable": ["canteen"],
+                           "services":  ["restaurant", "cafe", "bakery", "bar"],
                            "map":  {"layer": "buildings", "overview_layer": "blocks", "overlays": ["services"], "field": "provision_value", "range": [0, 1], "colors": ["#ff4d4f", "#ffc53d", "#52c41a"]},
                            "input_origin":  "mixed",
                            "groups":  [

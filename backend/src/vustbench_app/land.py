@@ -224,7 +224,7 @@ def _numbers(series):
     return {str(k): float(v) if pd.notna(v) else None for k, v in series.items()}
 
 
-def project_land(base, selected, buildings, aggregates, walk, road_version, *, zones=None, block_inputs=None):
+def project_land(base, selected, buildings, aggregates, walk, road_version, *, zones=None, block_inputs=None, pilot_land=None):
     """Reuse the city weights' spatial context, even for one selected block."""
     settings = base.settings
     blocks = base.blocks()
@@ -232,7 +232,9 @@ def project_land(base, selected, buildings, aggregates, walk, road_version, *, z
     comparison = {"selected_ids": list(selected.index), "zone_ids": list(zone)}
     try:
         path, summary = _prepared(settings, blocks)
-        before = _saved_frame(path)
+        before = _saved_frame(path) if pilot_land is None else pilot_land
+        if pilot_land is not None:
+            comparison["estimated_access_ids"] = list(before.loc[zone].connector_m.dropna().index)
         access, network = before.area_accessibility, summary["network"]
         comparison.update(baseline=_numbers(before.land_value.loc[zone]), version=path.name,
                           area=_numbers(before.site_area.loc[zone]))
@@ -286,6 +288,7 @@ def append_land_layers(cfg, evaluation, indicators, layers, block_layers):
             block_layers[key] = rows
         indicators.append({**metric, "id": key, "groups": cfg["groups"], "number": "",
                            **comparison(key, total["baseline"], total["scenario"], total_area),
+                           "estimated": dict(baseline=True, scenario=True, delta=True),
                            "layer_id": key if values else None, "reason": total["reason"], "source": group["source"]})
     if "land_value" in block_layers:
         group["layer_id"] = "land_value"

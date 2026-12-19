@@ -1,19 +1,19 @@
-"""Пилотная оценка преобразований, календаря и целей внешнего проекта."""
+"""Формула (8) в профиле проекта. Обе маски земли определяются до застройки."""
 
 from math import fsum, isclose
 
 import geopandas as gpd
 from shapely import union_all
 
-from .risk import _number
+from .risk import _component, _number
 from .scenario import geometry, number
 
 
-def distribution(weights, keys):
-    if (not isinstance(weights, dict) or set(weights) != set(keys)
-            or any(_number(w) is None or not 0 <= w <= 1 for w in weights.values())
-            or not isclose(fsum(weights.values()), 1, abs_tol=1e-9)):
-        raise ValueError(f"Веса {', '.join(keys)} должны быть неотрицательными с суммой 1.")
+NAMES = {
+    "changed_share": "Доля изменённой площади", "fsi": "Интенсивность застройки",
+    "gsi": "Доля застроенной поверхности", "mxi": "Доля жилья",
+    "demolition": "Поэтажная площадь сноса", "construction": "Поэтажная площадь строительства",
+}
 
 
 def _polygons(obj, key, crs):
@@ -24,97 +24,170 @@ def _polygons(obj, key, crs):
     return union_all(gpd.GeoSeries(shapes, crs=4326).to_crs(crs).array)
 
 
-def transformations(settings, plan, contour, crs):
-    """Доступные территории задаёт заказчик. Пересечения внутри класса считаются один раз."""
-    weights = settings.get("area_weights")
-    areas = settings.get("areas")
-    if areas is None or not weights or not settings.get("source"):
-        return dict(value=None, reason="Нет подтверждённых участков, ограничений или весов изменений.")
-    distribution(weights, ("free", "built"))
-    if not isinstance(areas, dict) or not {"free", "built", "excluded"} <= areas.keys():
-        raise ValueError("Нужны свободные, застроенные и исключённые территории.")
-    free, built, excluded = (_polygons(areas, k, crs) for k in ("free", "built", "excluded"))
-    if (free.intersection(built).area > 1e-5 or
-            free.union(built).symmetric_difference(contour).area > max(1e-5, contour.area * 1e-8)):
-        raise ValueError("Разбиение на свободную и застроенную части не соответствует контуру.")
-    changes = _polygons(plan, "changes", crs) if "changes" in plan and plan.get("source") else None
-    if changes is not None and changes.difference(contour.difference(excluded)).area > 1e-5:
-        raise ValueError("Преобразование выходит за доступную территорию.")
-    parts = []
-    for key, base, name in (("free", free, "Свободные участки"), ("built", built, "Застроенные участки")):
-        eligible = base.difference(excluded)
-        used = eligible.intersection(changes).area if changes is not None else None
-        value = used / eligible.area if eligible.area and used is not None else None
-        parts.append(dict(id=key, name=name, weight=weights[key], value=value,
-                          source=settings["source"], original_m2=base.area, excluded_m2=base.area - eligible.area,
-                          available_m2=eligible.area, changed_m2=used,
-                          contribution=value * weights[key] if value is not None else (None if weights[key] else 0)))
-    missing = any(p["weight"] and p["value"] is None for p in parts)
-    return dict(value=None if missing else fsum(p["contribution"] for p in parts if p["weight"]),
-                components=parts, source=plan.get("source"),
-                reason="Нет контуров преобразований или положительной базы площади." if missing else None)
+def _stock(buildings, crs):
+    if buildings is None or not buildings.index.is_unique:
+        return None
+    local = buildings.to_crs(crs)
+    if not local.geom_type.isin(["Polygon", "MultiPolygon", "GeometryCollection"]).all() or not local.area.gt(0).all():
+        return None
+    return {str(row.Index): row for row in local.itertuples()}
 
 
-def calendar(plan, horizon, goals):
-    rows = plan.get("periods", [])
-    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-        raise ValueError("Периоды должны быть списком записей.")
-    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0 or not plan.get("source"):
-        return dict(value=None, reason="Не задан горизонт или источник плана.")
-    periods = {}
-    for row in rows:
-        t = number(row.get("period"), "period", integer=True, positive=True)
-        if t in periods or t > horizon or not isinstance(row.get("events"), list) or not all(
-                isinstance(s, str) and s.strip() for s in row["events"]):
-            raise ValueError("Проверьте уникальность периодов, горизонт и перечень мероприятий.")
-        periods[t] = row
-    if len(periods) != horizon:
-        missing = next(i for i in range(1, len(periods) + 2) if i not in periods)
-        return dict(value=None, reason=f"В плане отсутствует период {missing}.")
-    effects, details, first = [], [], {}
-    for t, row in sorted(periods.items()):
-        x = _number(row.get("effect"))
-        if x is None or x < 0:
-            return dict(value=None, reason=f"Нужен неотрицательный нормированный эффект за период {t}.")
-        effects.append(x)
-        metrics = row.get("indicators", {})
-        objects = row.get("objects", [])
-        if not isinstance(objects, list) or not all(isinstance(obj, str) and obj.strip() for obj in objects):
-            raise ValueError("Укажите ID объектов мероприятий списком.")
-        if not isinstance(metrics, dict) or any(_number(value) is None for value in metrics.values()):
-            raise ValueError("Ожидаются значения показателей по периодам.")
-        for goal in goals:
-            value = _number(metrics.get(goal["indicator"]))
-            bound = goal["threshold"]
-            if t <= goal.get("horizon", horizon) and value is not None and (value >= bound if goal["direction"] == "min" else
-                                      value <= bound if goal["direction"] == "max" else bound[0] <= value <= bound[1]):
-                first.setdefault(goal["id"], t)
-        details.append(dict(period=t, events=row["events"], objects=objects, indicators=metrics,
-                            effect=x, cumulative=x + (details[-1]["cumulative"] if details else 0)))
-    total = fsum(effects)
-    deadlines = []
-    for goal in goals:
-        deadline = goal.get("horizon", horizon)
-        complete = deadline <= horizon and all(goal["indicator"] in row["indicators"] for row in details[:deadline])
-        reached = first.get(goal["id"])
-        deadlines.append(dict(id=goal["id"], name=goal.get("name", goal["id"]), deadline=deadline,
-                              first_reached=reached, achieved=True if reached else False if complete else None))
+def _works(plan, old, new):
+    """Проверить ведомость в м² по ID объектов B и S до деления по классам."""
+    if "works" not in plan:
+        return None
+    works = plan["works"]
+    if not isinstance(works, dict) or set(works) != {"demolition", "construction"} or not plan.get("source"):
+        raise ValueError("Для ведомости работ нужны источник, снос и строительство по ID зданий.")
+    for key, stock in (("demolition", old), ("construction", new)):
+        if not isinstance(works[key], dict) or works[key].keys() - stock.keys():
+            raise ValueError(f"{key}: проверьте ID зданий ведомости работ.")
+        for bid, value in works[key].items():
+            if number(value, f"{key} {bid}") > stock[bid].build_floor_area + 1e-6:
+                raise ValueError(f"{key}: объём работ превышает поэтажную площадь здания {bid}.")
+    return works
+
+
+def _retained(old, new, works):
+    # Сохраняться могут только этажи одного объекта в пределах общего пятна.
+    retained, changed = [], []
+    for bid in sorted(old.keys() | new.keys()):
+        b, s = old.get(bid), new.get(bid)
+        floor_b = b.build_floor_area if b else 0
+        floor_s = s.build_floor_area if s else 0
+        common = b.geometry.intersection(s.geometry) if b and s else None
+        keep = (common.area * min(floor_b / b.geometry.area, floor_s / s.geometry.area)
+                if common is not None else 0)
+        if works is not None:
+            left = floor_b - works["demolition"].get(bid, 0)
+            right = floor_s - works["construction"].get(bid, 0)
+            if not isclose(left, right, abs_tol=1e-6) or left > keep + 1e-6:
+                raise ValueError(f"Здание {bid}: ведомость работ не согласуется с площадями до и после.")
+            keep = max(0, left)
+        if keep > 0 and common is not None and common.area > 0:
+            retained.append((common, keep / common.area))
+        if not b or not s:
+            changed.append((b or s).geometry)
+        elif not keep:
+            changed.append(b.geometry.union(s.geometry))
+    return retained, union_all(changed)
+
+
+def _metrics(stock, footprint, mask):
+    shares = [(row, row.geometry.intersection(mask).area / row.geometry.area) for row in stock.values()]
+    floor = fsum(row.build_floor_area * share for row, share in shares)
+    living = [_number(getattr(row, "living_area", None)) for row, share in shares if share > 0]
+    housing = fsum(row.living_area * share for row, share in shares if share > 0) if None not in living else None
+    return dict(floor=floor, gsi=footprint.intersection(mask).area / mask.area, fsi=floor / mask.area,
+                mxi=housing / floor if floor and housing is not None and 0 <= housing <= floor else None)
+
+
+def _normalize(value, method, area):
+    if value is not None:
+        if method == "share":
+            return min(value, 1.)
+        if method == "x/(1+x)":
+            return value / (1 + value)
+        if method == "x/(area+x)":
+            return value / (area + value)
+    return None
+
+
+def _combine(parts, weights):
+    """Исключать только явно неприменимые величины. Пропуски не дают новых весов."""
+    if not weights:
+        return None
+    used = [p for p in parts if p["applicable"] and weights[p["id"]] > 0]
+    total = fsum(weights[p["id"]] for p in used)
     if not total:
-        return dict(value=None, periods=details, deadlines=deadlines, reason="Средний эффект равен нулю.")
-    # Sorted pair differences compute the double sum in (12) without a quadratic matrix.
-    difference = fsum((2 * i + 1 - horizon) * v for i, v in enumerate(sorted(effects)))
-    return dict(value=1 - difference / (horizon * total), periods=details, deadlines=deadlines, first_reached=first, source=plan["source"])
+        return None
+    for part in used:
+        part["weight"] = weight = weights[part["id"]] / total
+        part["contribution"] = weight * part["value"] if part["value"] is not None else None
+    if all(p["contribution"] is not None for p in used):
+        return min(1., fsum(p["contribution"] for p in used))
 
 
-def check_objects(expected, buildings, services):
-    objects = {"building": {str(item["id"]): item for item in buildings},
-               "service": {str(item["id"]): item for item in services}}
-    checks = []
-    for row in expected:
-        if (not isinstance(row, dict) or row.get("type") not in ("building", "service")
-                or not row.get("id") or not isinstance(row.get("properties", {}), dict)):
-            raise ValueError("Проверьте тип, ID и свойства целевого объекта.")
-        found = objects[row["type"]].get(str(row["id"]))
-        mismatches = [k for k, v in row.get("properties", {}).items() if found is None or found.get(k) != v]
-        checks.append(dict(id=row["id"], type=row["type"], present=found is not None, differences=mismatches))
-    return checks
+def _class_change(key, name, mask, old, new, footprints, changed, retained, settings, source):
+    part = dict(id=key, name=name, unit="б.р.", source=source, components=[], available_m2=mask.area,
+                applicable=True, value=None, reason=None)
+    if not mask.area:
+        part.update(applicable=settings.get("empty_class") != "exclude", reason="Нет участков этого класса.")
+        return part
+    b, s = (_metrics(stock, footprint, mask) for stock, footprint in zip((old, new), footprints))
+    kept = fsum(shape.intersection(mask).area * density for shape, density in retained)
+    part["changed_m2"] = changed.intersection(mask).area
+    before = dict(b, changed_share=0., demolition=0., construction=0.)
+    after = dict(s, changed_share=part["changed_m2"] / mask.area,
+                 demolition=_volume(b["floor"], kept), construction=_volume(s["floor"], kept))
+    for k, label in NAMES.items():
+        applicable = not (k == "mxi" and not (b["floor"] and s["floor"])
+                          and settings.get("mxi_without_buildings") == "exclude")
+        delta = abs(after[k] - before[k]) if None not in (before[k], after[k]) else None
+        method = settings.get("normalization", {}).get(k)
+        part["components"].append(_component(
+            k, dict(name=label, unit="м²" if k in ("demolition", "construction") else "б.р."),
+            before[k], after[k], raw=_normalize(delta, method, mask.area), source=source,
+            applicable=applicable, normalization=dict(type=method, magnitude=delta, area_m2=mask.area),
+            reason="Нет суммарной поэтажной площади." if not applicable else "Нет измерения или нормировки.",
+        ))
+    part["value"] = _combine(part["components"], settings.get("weights"))
+    if part["value"] is None:
+        part["reason"] = "Отсутствуют входы или веса преобразований."
+    return part
+
+
+def _volume(floor, kept):
+    return 0. if isclose(floor, kept, rel_tol=1e-12, abs_tol=1e-6) else max(0., floor - kept)
+
+
+def project_changes(settings, eligible, baseline, scenario, crs, plan, contour=None):
+    """Сравнить одно состояние земли с другим на двух непересекающихся масках."""
+    missing = dict(value=None, components=[], measurements={})
+    old, new = _stock(baseline, crs), _stock(scenario, crs)
+    if old is None or new is None or any(
+        _number(getattr(row, "build_floor_area", None)) is None or row.build_floor_area <= 0
+        for stock in (old, new) for row in stock.values()
+    ):
+        return dict(missing, reason="Нужны полные пятна, поэтажные площади и уникальные ID зданий.")
+    works = _works(plan, old, new)
+    footprints = [union_all([r.geometry for r in state.values()]) for state in (old, new)]
+    if works is None and any(
+        isinstance(getattr(row, "field_sources", None), dict) and row.field_sources.get("id") == "generated"
+        and row.geometry.intersection(footprints[0]).area
+        for row in new.values()
+    ):
+        return dict(missing, reason="Для совпадающих пятен нужны устойчивые ID зданий или ведомость работ.")
+    retained, work_sites = _retained(old, new, works)
+    source = plan.get("source") or "Сопоставление пятен и поэтажных площадей зданий по ID"
+    # В таблицу входят объёмы работ всего контура. В (8) учитываем только доступные участки.
+    extent = contour if contour is not None else eligible
+    measurements = {}
+    if extent is not None and extent.area:
+        kept = fsum(shape.intersection(extent).area * density for shape, density in retained)
+        for key, stock in (("demolition", old), ("construction", new)):
+            floor = fsum(row.build_floor_area * row.geometry.intersection(extent).area / row.geometry.area
+                         for row in stock.values())
+            measurements[key] = dict(baseline=0., scenario=_volume(floor, kept), source=source,
+                                     unit="м²", is_estimated=works is None)
+    if eligible is None:
+        return dict(missing, measurements=measurements, reason="Нет границ доступной территории.")
+    changed = footprints[0].symmetric_difference(footprints[1]).union(work_sites)
+    if "changes" in plan:
+        if not plan.get("source"):
+            return dict(missing, measurements=measurements, reason="Нет источника границ изменений.")
+        supplied = _polygons(plan, "changes", crs)
+        if contour is not None and supplied.difference(contour).area > 1e-5:
+            raise ValueError("Границы изменений выходят за пределы контура оценки.")
+        changed = changed.union(supplied)
+    free = eligible.difference(footprints[0])
+    built = eligible.intersection(footprints[0])
+    parts = [_class_change(k, name, mask, old, new, footprints, changed, retained, settings, source)
+             for k, name, mask in (("free", "Свободные участки", free), ("built", "Урбанизированные участки", built))]
+    result = _combine(parts, settings.get("class_weights"))
+    if contour is not None:
+        changed = changed.intersection(contour)
+    return dict(value=result, components=parts, measurements=measurements, source=source,
+                outside_eligible_m2=changed.difference(eligible).area,
+                reason=None if result is not None else "Нет применимого класса, обязательного входа или весов.")

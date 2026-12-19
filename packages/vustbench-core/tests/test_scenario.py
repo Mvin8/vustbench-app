@@ -1,10 +1,17 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import geopandas as gpd
+import pandas as pd
 import pytest
 from shapely.geometry import Point, MultiPolygon, box, mapping
 
 from vustbench_core.scenario import (
     block_quantities, combine_buildings, import_aggregates, import_buildings, import_services, replace_services,
 )
+from vustbench_core.block_provision import competitive_counts
+from vustbench_core.scenario_calculation import calculate_scenario
 
 
 def feature(geom, identifier, **fields):
@@ -31,6 +38,54 @@ def building(geom, identifier, **kwargs):
     fields = dict(is_living=True, number_of_floors=2.5, footprint_area=100,
                   build_floor_area=200, living_area=170, population=8)
     return feature(wgs(geom), identifier, **(fields | kwargs))
+
+
+@pytest.mark.parametrize("old,new,loss", [
+    ([100, 100], [100, 100], 0), ([100, 100], [70, 110], .1),
+    ([100, 300], [70, 350], 0), ([100, 300], [70, None], None), ([0, 0], [1, 1], None),
+])
+def test_unchanged_project_uses_same_block_allocation_on_both_sides(blocks, old, new, loss):
+    profile = json.loads((Path(__file__).parents[3] / "config/scenario_risk.json").read_text())
+    profile.update(building=profile["block_evaluation"], generation=True)
+    passport = dict(provision_method="blocksnet-proportional-2", social_groups=["group"])
+    model = dict(nodes=[dict(id="school", operation="service", service="school"),
+                        dict(id="group", operation="k_sd", dependencies=[dict(id="school")] * 4)])
+    norm = dict(name="school", demand=100, accessibility=10, units=[dict(capacity=10)])
+    buildings = collection(building(Point(500010, 6600010), "home", population=4),
+                           building(Point(500030, 6600010), "other", population=4))
+    city = SimpleNamespace(blocks=blocks, buildings=import_buildings(buildings, blocks, 32636, {}))
+    sites = gpd.GeoDataFrame(dict(capacity=[1]), geometry=[wgs(Point(500030, 6600010))], crs=4326)
+    matrix = pd.DataFrame([[0, 5], [5, 0]], index=blocks.index, columns=blocks.index)
+
+    def compute(kind, population, capacity, rule, **trace):
+        return competitive_counts(population, capacity, matrix, rule, **trace)
+
+    result = calculate_scenario(
+        city, blocks.loc[["a"]], blocks, passport, profile, model, {"school": norm}, {"school": sites},
+        {"walk": object()}, {"buildings": collection(buildings["features"][0]), "keep_services": True},
+        [], is_synthetic=True, project_calculator=compute,
+        land_evaluator=lambda *_: dict(selected_ids=["a"], zone_ids=["a", "b", "b"],
+                                       baseline=dict(zip(blocks.index, old)), scenario=dict(zip(blocks.index, new))),
+    )
+    inputs = result["block_inputs"]
+    pd.testing.assert_frame_equal(inputs["baseline"], inputs["scenario"])
+    assert inputs["baseline"]["school"].demand.tolist() == [1, 1]
+    assert result["comparison"].social_damage.eq(0).all()
+    assert result["scopes"]["city"]["row"]["support_change"] == 0
+    area = result["scopes"]["assessment"]
+    assert area["ids"] == ["a"]
+    total, project, neighbors = result["capitalization"]["components"]
+    assert total["value"] == area["row"]["investment"] == loss
+    assert total["baseline"] == sum(old)
+    if loss is None:
+        assert total["reason"] and area["row"]["efficiency"] is None
+    else:
+        assert area["row"]["efficiency"] == pytest.approx(1 - loss / 2)
+        assert area["row"]["land_change_pct"] == pytest.approx((sum(new) - sum(old)) / sum(old) * 100)
+    if old[0]:
+        assert project["value"] == result["comparison"].at["a", "investment"]
+        assert project["delta"] == new[0] - old[0]
+    assert not result["building_provision"]
 
 
 def test_external_buildings_and_aggregates(blocks):
@@ -166,3 +221,29 @@ def test_generation_recovery(blocks):
     data["features"][0]["properties"]["population"] = None
     result = import_buildings(data, blocks, 32636, {"living_m2_per_person": 30})
     assert result.population.iloc[0] == 6
+
+
+def test_generation_recovered_floor_balance_and_population(blocks):
+    item = building(Point(500003, 6600010), "home", build_floor_area=None, non_living_area=10)
+    with pytest.raises(ValueError, match="home.*build_floor_area"):
+        import_buildings(collection(item), blocks, 32636, {}, generation=True)
+    item["properties"].update(is_living=False, living_area=0, non_living_area=250)
+    with pytest.raises(ValueError, match="home.*population"):
+        import_buildings(collection(item), blocks, 32636, {}, generation=True)
+
+
+def test_service_floor_unit_and_ambiguity(blocks):
+    geom = Point(500003, 6600010)
+    buildings = import_buildings(collection(building(geom, "home")), blocks, 32636, {})
+    item = feature(wgs(geom), "unit", building_id="home", area=30, service_type="shop")
+    units = [dict(build_floor_area=a, capacity=c) for a, c in [(10, 5), (20, 10), (30, 20)]]
+
+    def read():
+        return import_services(collection(item), blocks, buildings, {"shop": {"units": units}}, strict=True).iloc[0]
+
+    row = read()
+    assert row.capacity == 20 and row.capacity_estimated and row.capacity_source == "catalog:build_floor_area"
+    units.append(dict(build_floor_area=30, capacity=40))
+    assert read().capacity == 10
+    item["properties"]["capacity"] = 17
+    assert read().capacity == 17 and not read().capacity_estimated

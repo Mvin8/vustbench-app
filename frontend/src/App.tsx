@@ -1,25 +1,16 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Drawer, Grid, Layout, Segmented, Space, Spin, Tabs, Typography } from 'antd';
-import { BarChartOutlined, LogoutOutlined } from '@ant-design/icons';
+import { Alert, Button, Divider, Drawer, Flex, Grid, Layout, Segmented, Space, Spin, Tabs, Typography } from 'antd';
+import { AppstoreOutlined, BarChartOutlined, DashboardOutlined, EnvironmentOutlined, LogoutOutlined, TableOutlined } from '@ant-design/icons';
 import CityMap from './CityMap';
 import IndicatorPanel from './IndicatorPanel';
-import ScenarioCriteriaPanel from './ScenarioCriteriaPanel';
-import ScenarioPanel from './ScenarioPanel';
+import ScenarioCriteriaPanel, { axisLabels, BlockCriteria, ScenarioScore, type SupportView } from './ScenarioCriteriaPanel';
+import ScenarioPanel, { BuildingComparison } from './ScenarioPanel';
 import TerritoryPanel from './TerritoryPanel';
+import { cityIndicators, profileInputs, provisionCascade, scenarioIndicators, scenarioMapStyle, scenarioOverlay } from './indicatorCatalog';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
-import type { City, CityIndicators, Indicator, IndicatorMap, ScenarioBaseline, ScenarioLayer, ScenarioMap, ScenarioResult, ScenarioState } from './api';
+import type { BlockDetail, City, CityIndicators, Indicator, ScenarioBaseline, ScenarioMap, ScenarioResult, ScenarioState, ServiceState } from './api';
 
-const sidebarWidth = 700;
-
-const scenarioMapStyle = (layer: ScenarioLayer, state: ScenarioState): IndicatorMap => {
-  const span = Math.max(layer.range[1] - layer.range[0], 0.001);
-  const [min, max] = state === 'delta' ? layer.delta_range ?? [-span, span] : layer.range;
-  return {
-    available: true, layer: 'blocks', overview_layer: 'blocks', field: 'value',
-    range: min < max ? [min, max] : [min, min + 1],
-    colors: state === 'delta' ? ['#2166ac', '#f7f7f7', '#b2182b'] : layer.colors ?? ['#e6f4ff', '#69b1ff', '#003eb3'],
-  };
-};
+const sidebarWidth = 'clamp(530px, 46vw, 710px)';
 
 export default function App() {
   const screens=Grid.useBreakpoint();
@@ -27,72 +18,110 @@ export default function App() {
   const [drawerOpen,setDrawerOpen]=useState(false);
   const [city,setCity]=useState<City>();
   const [catalog,setCatalog]=useState<CityIndicators>({items:[]});
-  const indicators=useMemo(()=>[...catalog.items,...(catalog.derived ?? [])],[catalog]);
+  const indicators=useMemo(()=>cityIndicators(catalog),[catalog]);
   const [criterionLayer,setCriterionLayer]=useState<string>();
   const criteriaSection=useRef<HTMLElement>(null);
   const [activeTab,setActiveTab]=useState('territory');
   const [scenarioBaseline,setScenarioBaseline]=useState<ScenarioBaseline>();
-  const [scenarioBlocks,setScenarioBlocks]=useState<string[]>([]);
   const [scenarioResult,setScenarioResult]=useState<ScenarioResult>();
-  const [pending,setPending]=useState<'example'|'project'>();
+  const [retry,setRetry]=useState(0);
+  const [blockId,setBlockId]=useState<string>();
+  const [groupId,setGroupId]=useState('');
+  const [supportView,setSupportView]=useState<SupportView>('all');
+  const [serviceId,setServiceId]=useState<string>();
+  const [serviceState,setServiceState]=useState<ServiceState>('scenario');
+  const serviceLayer=activeTab==='criteria' && serviceId ? scenarioResult?.layers.find(layer=>layer.id===serviceId) : undefined;
+  const economicLayer=blockId && activeTab==='criteria' ? criterionLayer : undefined;
+  const changeLayer=!serviceLayer && !economicLayer && supportView!=='risk';
+  const [block,setBlock]=useState<BlockDetail>();
+  const [blockError,setBlockError]=useState<string>();
+  const detail=block?.block_id===blockId && block?.run_id===scenarioResult?.id ? block : undefined;
+  useEffect(()=>{
+    if(!scenarioResult?.block_ids || !blockId)return;
+    const controller=new AbortController();
+    setBlockError(undefined);
+    api.blockDetail(scenarioResult.id,blockId,controller.signal).then(data=>{
+      if(controller.signal.aborted)return;
+      setBlock(data);
+    }).catch(reason=>{if(!controller.signal.aborted)setBlockError(errorMessage(reason));});
+    return ()=>controller.abort();
+  },[scenarioResult,blockId,retry]);
+  const [pending,setPending]=useState(false);
   const selectModel=useCallback((model:ScenarioBaseline)=>{
     setScenarioBaseline(model);
-    setScenarioBlocks(model.example_block_ids ?? []);
     setScenarioResult(undefined);
-    setScenarioLayer(undefined);
+    setScenarioIndicatorId(undefined);
     setCriterionLayer(undefined);
     setScenarioState('scenario');
   },[]);
   const [scenarioState,setScenarioState]=useState<ScenarioState>('scenario');
-  const [scenarioLayer,setScenarioLayer]=useState<string>();
+  const [scenarioIndicatorId,setScenarioIndicatorId]=useState<string>();
   const [selectedId,setSelectedId]=useState<string>();
   const [error,setError]=useState<string>();
-  const [retry,setRetry]=useState(0);
   const scrollBody=useRef<HTMLDivElement>(null);
   const selected=indicators.find(item=>item.id===selectedId);
   const showingScenario=!!scenarioResult;
-  const draftCity=useMemo<City | undefined>(()=>scenarioBaseline && ({
+  const previewCity=useMemo<City | undefined>(()=>scenarioBaseline && ({
     name: scenarioBaseline.name, bounds: scenarioBaseline.bounds,
     building_count:0, blocks_count:0, population:0, data_version:scenarioBaseline.id,
   }),[scenarioBaseline]);
   const otherModel=scenarioBaseline && scenarioBaseline.id!=='city';
-  const drafting=!scenarioResult && (activeTab==='territory' || otherModel) && scenarioBaseline;
-  const resultCity=useMemo(()=>scenarioResult?.building_layers
-    ? {...scenarioResult.city, bounds:scenarioResult.building_layers.bounds} : scenarioResult?.city,[scenarioResult]);
-  const mapCity=drafting ? draftCity : resultCity ?? city;
-  const activeLayerId=activeTab==='territory' ? criterionLayer : scenarioLayer;
+  const preview=!scenarioResult && (activeTab==='territory' || otherModel) && scenarioBaseline;
+  const profileAxis=typeof supportView==='number' ? supportView : undefined;
+  const displayedScenarioIndicators=useMemo(()=>{
+    if(!scenarioResult)return [];
+    if(!scenarioResult.scopes)return scenarioIndicators(scenarioResult,catalog,scenarioState);
+    const inputs=detail ? profileInputs(detail,groupId,profileAxis).filter(item=>item.service) : [];
+    return scenarioIndicators({...scenarioResult,indicators:inputs},catalog,scenarioState);
+  },[scenarioResult,catalog,scenarioState,detail,groupId,profileAxis]);
+  const selectedScenario=displayedScenarioIndicators.find(row=>row.map?.available && row.id===scenarioIndicatorId)
+    ?? displayedScenarioIndicators.find(row=>row.map?.available && row.id==='fsi')
+    ?? displayedScenarioIndicators.find(row=>row.map?.available);
+  const socialLayer = changeLayer ? (groupId ? 'change:'+groupId : 'support_change')
+    : (groupId ? 'risk:'+groupId : 'social_damage');
+  const activeLayerId=activeTab==='indicators' ? selectedScenario?.layer_id : activeTab==='criteria'
+    ? (serviceLayer?.id ?? criterionLayer ?? (blockId ? socialLayer : undefined)) : undefined;
   const activeLayer=scenarioResult?.layers.find(layer=>layer.id===activeLayerId);
-  const displayedScenarioIndicators: Indicator[]=scenarioResult?.indicators.filter(row=>
-    (!row.id.startsWith('provision:') || row.number) && !(row.id==='population' && scenarioResult.indicators.some(i=>i.id==='indicator:16'))
-  ).sort((a,b)=>(a.number || '').localeCompare(b.number || '', 'ru', {numeric:true})).map(row=>{
-    const definition=catalog.items.find(item=>item.id===row.id);
-    const layer=scenarioResult.layers.find(item=>item.id===row.layer_id);
-    const value=row[scenarioState];
-    const parts = scenarioState === 'delta' ? undefined : row.source?.[scenarioState];
-    return {
-      details:parts?.components ? parts : undefined,
-      id:row.id, name:definition?.name ?? row.name, number:row.number ?? definition?.number ?? '',
-      groups:row.groups ?? definition?.groups ?? [], unit:row.unit ?? definition?.unit ?? '',
-      precision:row.precision ?? definition?.precision ?? 3, scale:1,
-      status:typeof value==='number' ? 'ready' : 'missing', value:typeof value==='number' ? value : null,
-      is_synthetic:scenarioResult.is_synthetic, map:layer ? scenarioMapStyle(layer,scenarioState) : null,
-      is_estimated:typeof value==='number' && row.estimated?.[scenarioState], run_id:null, reason:row.reason,
-    };
-  }) ?? [];
-  const mapIndicator: Indicator | undefined = drafting ? undefined : scenarioResult
+  const supportLayer=!!blockId && activeTab==='criteria' && changeLayer;
+  const axis=supportLayer ? profileAxis : undefined;
+  const supportGroup=detail?.groups.find(group=>group.id===groupId)?.name;
+  const investmentDelta=activeTab==='criteria' && activeLayerId==='land_value';
+  const mapState = serviceLayer ? serviceState : activeTab==='indicators' ? scenarioState : investmentDelta ? 'delta' : 'scenario';
+  const landBounds=economicLayer ? scenarioResult?.capitalization?.bounds : undefined;
+  const bounds=landBounds ?? scenarioResult?.scopes?.assessment?.bounds ?? scenarioResult?.scopes?.project?.bounds ?? activeLayer?.bounds ?? scenarioResult?.building_layers?.bounds;
+  const resultCity=useMemo(()=>scenarioResult && bounds
+    ? {...scenarioResult.city, bounds} : scenarioResult?.city,[scenarioResult,bounds]);
+  const mapCity=preview ? previewCity : resultCity ?? city;
+  const mapIndicator: Indicator | undefined = preview ? undefined : scenarioResult
     ? activeLayer && {
-      id:activeLayer.id, name:activeLayer.name, number:'', groups:[], unit:activeLayer.unit,
+      id:activeLayer.id, name:supportLayer
+        ? (axis==null?'Изменение поддержки желаемого образа жизни':'Изменение поддержки · '+axisLabels[axis])
+          +(supportGroup?' · '+supportGroup:'')
+        : investmentDelta ? 'Изменение стоимости земли' : activeLayer.name, number:'', groups:[], unit:activeLayer.unit,
       precision:activeLayer.precision ?? 3, scale:1, status:'ready', value:null,
-      is_estimated:displayedScenarioIndicators.find(row=>row.id===activeLayer.id)?.is_estimated,
-      is_synthetic:scenarioResult.is_synthetic, map:scenarioMapStyle(activeLayer,scenarioState), run_id:null,
+      is_pilot:displayedScenarioIndicators.some(row=>row.layer_id===activeLayer.id && row.is_pilot)
+        || scenarioResult.criteria.some(group=>group.layer_id===activeLayer.id && group.damage_estimate),
+      is_synthetic:scenarioResult.is_synthetic, map:scenarioMapStyle(activeLayer,mapState), run_id:null,
     }
     : selected;
-  const scenarioMap: ScenarioMap | undefined = drafting ? {
-    kind:'assignment', baselineId:drafting.id, selected:scenarioBlocks,
-    onToggle:id=>{if (!pending && activeTab==='territory') setScenarioBlocks(previous=>previous.includes(id) ? previous.filter(block=>block!==id) : [...previous,id]);},
+  const scenarioMap: ScenarioMap | undefined = preview ? {
+    kind:'baseline', baselineId:preview.id,
   } : scenarioResult ? {
-    kind:'result', buildings:scenarioResult.building_layers, blocks:scenarioResult.passport.blocks,
-    values:activeLayer && scenarioResult.block_layers[activeLayer.id], state:scenarioState,
+    kind:'result', resultId:scenarioResult.id, buildings:scenarioResult.building_layers, blocks:scenarioResult.passport.blocks,
+    blockId,
+    projectBounds:scenarioResult.scopes?.project?.bounds, cityBounds:scenarioResult.scopes?.city?.bounds,
+    riskLayer:!!blockId && activeTab==='criteria' && !changeLayer && !serviceLayer && economicLayer!=='land_change_pct',
+    changeLayer:supportLayer || economicLayer==='land_change_pct',
+    nearbyBuildings:scenarioResult.building_states?.includes('scenario'),
+    service:serviceLayer && {
+      providers:serviceLayer.providers,
+      input:detail?.indicators.find(item=>item.id===serviceLayer.id),
+      state:serviceState,onState:setServiceState,onClose:()=>setServiceId(undefined),
+    },
+    axis,
+    overlay:scenarioOverlay(scenarioResult, activeLayer?.id),
+    cascade:!!activeLayer && provisionCascade(scenarioResult, activeLayer.id, mapState),
+    values:activeLayer && scenarioResult.block_layers[activeLayer.id], state:mapState,
   } : undefined;
 
   useEffect(()=>{
@@ -116,7 +145,7 @@ export default function App() {
         }
         if(controller.signal.aborted)return;
         setCatalog(result);
-        const available=[...result.items,...(result.derived ?? [])];
+        const available=cityIndicators(result);
         setSelectedId(previous=>{
           if(available.some(item=>item.id===previous && item.map?.available))return previous;
           return available.find(item=>item.map?.available)?.id;
@@ -139,41 +168,76 @@ export default function App() {
   const resetScroll=()=>scrollBody.current?.scrollTo({top:0});
   const openScenario=(next?: ScenarioResult)=>{
     if(next?.id!==scenarioResult?.id) {
-      setScenarioState('scenario');
-      setCriterionLayer(undefined);
-      setScenarioLayer(next?.layers.find(item=>item.id==='fsi')?.id ?? next?.layers[0]?.id);
+      setScenarioState(next?.scopes?.assessment?'delta':'scenario');
+      setBlockId(next?.scopes ? 'scope:project' : next?.block_ids ? next.passport.block_ids[0] : undefined);
+      setSupportView(next?.scopes?'all':'risk');
+      setServiceId(undefined);
+      setBlock(undefined);
+      setBlockError(undefined);
+      setGroupId('');
+      setCriterionLayer(next?.block_ids ? undefined : next?.layers.find(item=>item.id===criterionLayer)?.id);
+      if (!next) setScenarioIndicatorId(undefined);
       setScenarioResult(next);
     }
-    setActiveTab('territory');
+    setActiveTab(next ? 'criteria' : 'territory');
     resetScroll();
   };
   const panel=<div className="sidebar-content">
     <Tabs className="sidebar-tabs" activeKey={activeTab} onChange={key=>{setActiveTab(key);resetScroll();}}
-      tabBarExtraContent={showingScenario && <Button icon={<LogoutOutlined />} aria-label="Выйти из сценария"
-        onClick={()=>openScenario()}>{mobile ? 'Выйти' : 'Выйти из сценария'}</Button>}
-      items={[{key:'territory',label:'Загрузка данных'},{key:'indicators',label:'Показатели'}]} />
+      items={[
+        showingScenario ? {key:'criteria',label:'Критерии',icon:<DashboardOutlined/>}
+          : {key:'territory',label:'Сценарии',icon:<AppstoreOutlined/>},
+        {key:'indicators',label:'Показатели',icon:<TableOutlined/>}]} />
     <div ref={scrollBody} className="sidebar-scroll" aria-label="Содержимое вкладки">
+      {blockId && scenarioResult && <div className="block-chooser">
+        {activeTab==='criteria' && <ScenarioScore result={scenarioResult} detail={detail}/>}
+        {blockError && <Alert type="error" title={blockError} action={<Button onClick={()=>setRetry(r=>r+1)}>Повторить</Button>} />}
+        {!detail && !blockError && <Spin size="small"/>}
+      </div>}
       <div hidden={activeTab!=='indicators'}>
         {scenarioResult ? <Space orientation="vertical" className="full-width" size="middle">
+          {scenarioResult.scopes?.assessment && <Typography.Title level={5} style={{margin:0}}>Сервисы проектного участка</Typography.Title>}
+          {(supportGroup || profileAxis!=null) && <Flex align="center" justify="space-between" gap="small">
+            <Typography.Text strong>{[supportGroup,profileAxis!=null && axisLabels[profileAxis]].filter(Boolean).join(' · ')}</Typography.Text>
+            <Button size="small" onClick={()=>{setGroupId('');setSupportView('all');setServiceId(undefined);}}>Все сервисы</Button>
+          </Flex>}
           <Segmented block aria-label="Состояние территории" options={scenarioStates} value={scenarioState} onChange={setScenarioState} />
-          <IndicatorPanel key={scenarioResult.id} items={displayedScenarioIndicators} mobile={mobile}
-            selectedId={scenarioResult.indicators.find(item=>item.layer_id===scenarioLayer)?.id}
-            onSelect={item=>{const layer=scenarioResult.indicators.find(row=>row.id===item.id)?.layer_id;if(layer)setScenarioLayer(layer);}} />
-        </Space> : otherModel ? <Typography.Text type="secondary">Сначала рассчитайте сценарий.</Typography.Text>
-          : <IndicatorPanel items={indicators} selectedId={selectedId} onSelect={choose} mobile={mobile} />}
+          <IndicatorPanel items={displayedScenarioIndicators} mobile={mobile}
+            grouping={catalog.assessment_groups}
+            typology={scenarioResult.typology} state={scenarioState} selectedId={selectedScenario?.id}
+            onSelect={item=>{if(item.map?.available){setScenarioIndicatorId(item.id);if(mobile)setDrawerOpen(false);}}} />
+          {!blockId && <BuildingComparison result={scenarioResult} onOpenMap={mobile ? ()=>setDrawerOpen(false) : undefined} />}
+        </Space> : otherModel && <Typography.Text type="secondary">Для этой модели нет готового сценария.</Typography.Text>}
+        <div hidden={showingScenario || !!otherModel}>
+          <IndicatorPanel items={indicators} grouping={catalog.assessment_groups} typology={catalog.typology} selectedId={selectedId} onSelect={choose} mobile={mobile} />
+        </div>
       </div>
-      <div hidden={activeTab!=='territory'}>
+      {!scenarioResult && <div hidden={activeTab!=='territory'}>
         <Space orientation="vertical" size="middle" className="full-width">
-          {!scenarioResult && <TerritoryPanel baseline={scenarioBaseline} onBaseline={selectModel} indicators={catalog.items} disabled={!!pending} />}
-          {scenarioBaseline && <ScenarioPanel key={JSON.stringify([scenarioBaseline.id,scenarioBlocks])}
-            baseline={scenarioBaseline} blockIds={scenarioBlocks} onBlocks={setScenarioBlocks}
-            pending={pending} onPending={setPending} result={scenarioResult} onResult={openScenario}
-            state={scenarioState} onState={setScenarioState}
-            onOpenMap={mobile ? ()=>setDrawerOpen(false) : undefined} />}
+          <TerritoryPanel baseline={scenarioBaseline} onBaseline={selectModel} indicators={indicators} disabled={pending} />
+          {scenarioBaseline && <ScenarioPanel key={scenarioBaseline.id} baseline={scenarioBaseline}
+            pending={pending} onPending={setPending} onResult={openScenario} />}
+        </Space>
+      </div>}
+      <div hidden={activeTab!=='criteria'}>
+        <Space orientation="vertical" size="middle" className="full-width">
           {scenarioResult && <section ref={criteriaSection} aria-label="Критерии">
-            <ScenarioCriteriaPanel key={scenarioResult.id} result={scenarioResult} state={scenarioState}
+            {blockId ? detail && <BlockCriteria result={scenarioResult} detail={detail} groupId={groupId}
+              selectedInput={serviceId} supportView={supportView}
+              economicLayer={economicLayer}
+              onEconomicLayer={id=>{setCriterionLayer(id);setServiceId(undefined);}}
+              onGroup={id=>{setGroupId(id);setServiceId(undefined);setCriterionLayer(undefined);}}
+              onSupportView={view=>{setSupportView(view);setServiceId(undefined);setCriterionLayer(undefined);}}
+              onLayer={mobile ? ()=>setDrawerOpen(false) : undefined}
+              onInput={id=>{
+                setCriterionLayer(undefined);
+                setServiceId(current=>current===id?undefined:id);
+                setServiceState('scenario');
+                if(mobile)setDrawerOpen(false);
+              }} />
+              : <ScenarioCriteriaPanel result={scenarioResult}
               layerId={criterionLayer} onLayer={setCriterionLayer}
-              onNavigate={()=>requestAnimationFrame(()=>criteriaSection.current?.scrollIntoView({block:'start'}))} />
+              onNavigate={()=>requestAnimationFrame(()=>criteriaSection.current?.scrollIntoView({block:'start'}))} />}
           </section>}
         </Space>
       </div>
@@ -182,8 +246,17 @@ export default function App() {
 
   return <Layout className="app-layout">
     <Layout.Header className="app-header">
-      <Typography.Title level={4} className="brand">VUStBench</Typography.Title>
-      {mobile && <Button icon={<BarChartOutlined />} onClick={()=>setDrawerOpen(true)}>Оценки</Button>}
+      <Flex align="center" gap="small" className="workspace-title">
+        <EnvironmentOutlined style={{fontSize:22,color:'#1677ff'}}/>
+        <Typography.Title level={4} className="brand">VUStBench</Typography.Title>
+        {!mobile && <><Divider orientation="vertical"/>
+          <Typography.Text ellipsis strong={showingScenario}>{scenarioResult?.name ?? 'Оценка развития территорий'}</Typography.Text></>}
+      </Flex>
+      <Space>
+        {showingScenario && <Button type="text" icon={<LogoutOutlined/>} disabled={pending}
+          aria-label="Выйти из сценария" onClick={()=>openScenario()}>{mobile?null:'Выйти из сценария'}</Button>}
+        {mobile && <Button type="primary" icon={<BarChartOutlined />} onClick={()=>setDrawerOpen(true)}>{showingScenario?'Оценка':'Сценарии'}</Button>}
+      </Space>
     </Layout.Header>
     {error && !scenarioMap && <Alert type="error" title={error} action={<Button size="small" onClick={()=>setRetry(value=>value+1)}>Повторить</Button>} />}
     <Layout className="app-body">
@@ -191,9 +264,9 @@ export default function App() {
         {mapCity ? <CityMap city={mapCity} indicator={mapIndicator} scenario={scenarioMap} />
           : !error && <div className="initial-state"><Spin /></div>}
       </Layout.Content>
-      {!mobile && <Layout.Sider width={sidebarWidth} theme="light" className="app-sidebar">{panel}</Layout.Sider>}
-      {mobile && <Drawer forceRender title="Оценки" placement="right" open={drawerOpen} onClose={()=>setDrawerOpen(false)}
-        size={sidebarWidth} className="mobile-sidebar">{panel}</Drawer>}
+      {!mobile && <Layout.Sider width={activeTab==='territory'?415:sidebarWidth} theme="light" className="app-sidebar">{panel}</Layout.Sider>}
+      {mobile && <Drawer forceRender title={scenarioResult?.name ?? "Оценка территории"} placement="right" open={drawerOpen} onClose={()=>setDrawerOpen(false)}
+        size="min(100vw, 630px)" className="mobile-sidebar">{panel}</Drawer>}
     </Layout>
   </Layout>;
 }

@@ -1,0 +1,264 @@
+{
+  "type": "FeatureCollection",
+  "is_synthetic": true,
+  "block_ids": [
+    "block:5479"
+  ],
+  "features": [
+    {
+      "type": "Feature",
+      "id": "new-5479-1",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.266458983009617,
+              59.94022464624077
+            ],
+            [
+              30.266315654583842,
+              59.940348973911036
+            ],
+            [
+              30.26551034692695,
+              59.94011524749921
+            ],
+            [
+              30.26565367731133,
+              59.93999092071426
+            ],
+            [
+              30.266458983009617,
+              59.94022464624077
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Жилой дом 1",
+        "number_of_floors": 5,
+        "is_living": true,
+        "population": 100,
+        "footprint_area": 832,
+        "build_floor_area": 4160,
+        "living_area": 3200,
+        "non_living_area": 960,
+        "land_use": "residential",
+        "functional_zone": "Т3ЖД3",
+        "services": [
+          {
+            "id": "new-5479-s1",
+            "service_type": "convenience",
+            "area": 130,
+            "capacity": 160
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "new-5479-2",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.267821834076155,
+              59.94062017070522
+            ],
+            [
+              30.267678508965265,
+              59.94074449987376
+            ],
+            [
+              30.26687318196512,
+              59.940510781664536
+            ],
+            [
+              30.267016509034853,
+              59.94038645338133
+            ],
+            [
+              30.267821834076155,
+              59.94062017070522
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Жилой дом 2",
+        "number_of_floors": 6,
+        "is_living": true,
+        "population": 120,
+        "footprint_area": 832,
+        "build_floor_area": 4992,
+        "living_area": 3840,
+        "non_living_area": 1152,
+        "land_use": "residential",
+        "functional_zone": "Т3ЖД3",
+        "services": [
+          {
+            "id": "new-5479-s2",
+            "service_type": "pharmacy",
+            "area": 60,
+            "capacity": 80
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "new-5479-3",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.26683521497874,
+              59.939898285319636
+            ],
+            [
+              30.266691889393524,
+              59.940022613423935
+            ],
+            [
+              30.26588658687799,
+              59.93978888933609
+            ],
+            [
+              30.266029914421814,
+              59.93966456211713
+            ],
+            [
+              30.26683521497874,
+              59.939898285319636
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Жилой дом 3",
+        "number_of_floors": 6,
+        "is_living": true,
+        "population": 120,
+        "footprint_area": 832,
+        "build_floor_area": 4992,
+        "living_area": 3840,
+        "non_living_area": 1152,
+        "land_use": "residential",
+        "functional_zone": "Т3ЖД3",
+        "services": [
+          {
+            "id": "new-5479-s3",
+            "service_type": "cafe",
+            "area": 135,
+            "capacity": 45
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "new-5479-4",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.268198057343728,
+              59.94029380585126
+            ],
+            [
+              30.268054735073388,
+              59.940418135453754
+            ],
+            [
+              30.267249413215197,
+              59.94018441956851
+            ],
+            [
+              30.267392737444368,
+              59.94006009085132
+            ],
+            [
+              30.268198057343728,
+              59.94029380585126
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Жилой дом 4",
+        "number_of_floors": 5,
+        "is_living": true,
+        "population": 100,
+        "footprint_area": 832,
+        "build_floor_area": 4160,
+        "living_area": 3200,
+        "non_living_area": 960,
+        "land_use": "residential",
+        "functional_zone": "Т3ЖД3",
+        "services": [
+          {
+            "id": "new-5479-s4",
+            "service_type": "library",
+            "area": 207,
+            "capacity": 230
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "new-5479-5",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              30.267149963188892,
+              59.94014518691203
+            ],
+            [
+              30.266899142840927,
+              59.9403627615788
+            ],
+            [
+              30.26655843244038,
+              59.94026387941395
+            ],
+            [
+              30.266809254238552,
+              59.940046305402625
+            ],
+            [
+              30.267149963188892,
+              59.94014518691203
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "Детский сад",
+        "number_of_floors": 2,
+        "is_living": false,
+        "population": 0,
+        "footprint_area": 616,
+        "build_floor_area": 1232,
+        "living_area": 0,
+        "non_living_area": 1232,
+        "land_use": "residential",
+        "functional_zone": "Т3ЖД3",
+        "services": [
+          {
+            "id": "new-5479-s5",
+            "service_type": "kindergarten",
+            "area": 240,
+            "capacity": 80
+          }
+        ]
+      }
+    }
+  ]
+}

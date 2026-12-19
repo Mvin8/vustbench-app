@@ -31,7 +31,11 @@ def export(settings):
         column = "i_" + row["number"].replace(".", "_")
         if column in output:
             column += "_" + key.replace(":", "_")
-        if row["run_id"]:
+        if store.block_provision and row["run_id"] == store.block_provision.version:
+            values = store.block_provision.block_values(row)
+            values.index = store.block_provision.blocks.id
+            values = values.to_frame(view["field"])
+        elif row["run_id"]:
             frames = [pd.read_parquet(runs.directory(run) / "blocks.parquet",
                                       columns=["id", "demand", "supplied_demands_within", "demand_left", "provision_value"])
                       for run in row["run_id"].split("+")]

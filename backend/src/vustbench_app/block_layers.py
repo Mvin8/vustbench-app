@@ -94,6 +94,8 @@ class BlockLayers:
     def calculate(self, definition, row):
         number = row["number"]
         method = definition.get("method")
+        if number in ("1.3", "1.4", "1.5", "1.6") and self.estimates.spatial is not None:
+            return (self.estimates.zoned if method == "potential" else self.estimates.areas)[number]
         if method == "footprint":
             return self.land[number]
         if method == "potential":

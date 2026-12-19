@@ -10,6 +10,7 @@ node_modules/
 dist/
 # Исходные и синтетические данные хранятся локально.
 /data/
+/data_old/
 /synthetic-data/
 /saved-artifacts/
 artifacts/

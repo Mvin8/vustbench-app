@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OVERPASS_MAX_RETRIES=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates coinor-cbc \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

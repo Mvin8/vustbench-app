@@ -74,9 +74,9 @@ def control():
     square = box(0, 0, 1000, 1000)
     data = dict(
         blocks=records(*[dict(geometry=box(i*1000, 0, (i+1)*1000, 1000), boarding=True) for i in range(3)]),
-        buildings=records(dict(block_id=0, population=10, workers=5, living_area=100, wear=.4,
+        buildings=records(dict(block_id=0, geometry=box(0,0,500,1000), population=10, workers=5, living_area=100, wear=.4,
                                emergency=True, repair=False, node=0, municipality="a"),
-                          dict(block_id=1, population=30, workers=5, living_area=900, wear=.2,
+                          dict(block_id=1, geometry=box(1000,0,1250,1000), population=30, workers=5, living_area=900, wear=.2,
                                emergency=False, repair=True, node=1, municipality="b")),
         classes=[dict(id="r", land_use="RESIDENTIAL"), dict(id="i", land_use="INDUSTRIAL")],
         zones=records(dict(geometry=square, code="i"), dict(geometry=box(1000,0,3000,1000), code="r")),
@@ -127,7 +127,7 @@ def control():
 
 # Independent reference results in source document order.
 EXPECTED = [
-    3, 200/3, 1, 1, 1, 2, .75, 42, .4, .5,
+    3, 200/3, 1.75, .25, 2.25, .75, .75, 42, .4, .5,
     100/3, 1.5, 1, 10, .5,
     40, 40/3, .03, .01, -.005, 70, 1/7, .95,
     120, 50, 120, 120, 50, 50, 1, 1, 1,
@@ -156,6 +156,26 @@ def test_reference(i, control):
     for table in dependencies(METHODS[key], control):
         missing = compute(i, {k:v for k,v in control.items() if k != table})
         assert missing["value"] is None and missing["reason"], (table, missing)
+
+
+def test_footprints_clipped_and_restricted(control):
+    from vustbench_app.prepared import evaluate
+    control["buildings"][0]["geometry"] = box(-100, 0, 1100, 1000)
+    # Объединение двух пятен с перекрытием 0,10 км² и внешней частью 0,10 км².
+    assert [compute(i, control)["value"] for i in (3, 4, 5, 6)] == [1.75, .25, 1.75, 1.25]
+    rules = {f"indicator:{i}": METHODS[f"indicator:{i}"] for i in range(2, 7)}
+    original = evaluate(delivery(control), rules)
+    control["restrictions"] = one(geometry=box(1100, 0, 1300, 1000))
+    updated = evaluate(delivery(control), rules, previous=original)["rows"]
+    assert updated["indicator:3"]["value"] == pytest.approx(1.7)
+    assert updated["indicator:4"]["value"] == pytest.approx(.1)
+    assert updated["indicator:4"]["details"]["coverage"]["restrictions"] == 1
+    assert updated["indicator:6"]["action"] == "reused"
+    control["buildings"][0]["geometry"] = Point(0, 0)
+    assert compute(2, control)["value"] == pytest.approx(200/3)
+    assert all(compute(i, control)["value"] is None for i in (3, 4, 5, 6))
+    control["buildings"] = []
+    assert [compute(i, control)["value"] for i in (3, 4, 5, 6)] == [1.8, 0, 3, 0]
 
 
 def test_backups(control):
@@ -279,7 +299,7 @@ def test_recompute_every_id(control):
                 assert partial["rows"]["provision:school"]["action"] == "computed"
                 assert partial["rows"]["provision:hospital"]["action"] == "reused"
             if table == "zones":
-                assert partial["rows"]["indicator:4"]["value"] == 2
+                assert partial["rows"]["indicator:4"]["value"] == .75
                 assert partial["rows"]["indicator:16"]["action"] == "reused"
         assert base == snapshot
 
@@ -321,12 +341,12 @@ def test_food_membership(control):
     from vustbench_app.prepared import evaluate, compare_reports
     code = "indicator:111"
     rules = {code:METHODS[code]}
-    extra = control.pop("service_canteen")
+    extra = control.pop("service_bakery")
     base = evaluate(delivery(control), rules)
     project = delivery(control, state="S", base_version="v1", version="v2")
     match = compare_reports(base, evaluate(project, rules, base=base))[code]
     assert match["delta"] == 0 and match["baseline"]["value"] == .5
-    control["service_canteen"] = extra
+    control["service_bakery"] = extra
     mismatch = compare_reports(base, evaluate(project, rules, base=base))[code]
     assert mismatch["delta"] is None and mismatch["reason"]
     for field in ("unit",):

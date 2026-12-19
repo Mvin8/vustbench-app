@@ -5,6 +5,7 @@
 **/node_modules/
 **/dist/
 data/
+data_old/
 synthetic-data/
 saved-artifacts/
 artifacts/

@@ -37,6 +37,7 @@ def _densities(values: pd.DataFrame) -> pd.DataFrame:
     positive = site.where(site > 0)
     values["area_km2"] = site / 1e6
     values["population_density"] = values.population / (positive / 1e6)
+    values["mxi"] = values.living_area / values.floor_area.where(values.floor_area > 0)
     values["building_density"] = values.building_count / (positive / 1e4)
 
     # BlocksNet requires a complete split of floor area. For incomplete blocks
@@ -57,7 +58,7 @@ def _densities(values: pd.DataFrame) -> pd.DataFrame:
     return values
 
 
-def block_statistics(city: CityDataset, artifacts_dir: Path) -> tuple[gpd.GeoDataFrame, dict[str, float | None]]:
+def block_statistics(city: CityDataset, artifacts_dir: Path, *, spatial=None) -> tuple[gpd.GeoDataFrame, dict[str, float | None]]:
     """Block totals and ratios. City denominators use the union of blocks."""
     frame = city.blocks[["id", "geometry"]].copy()
     for key, geom in frame.geometry[frame.geom_type.eq("GeometryCollection")].items():
@@ -77,6 +78,11 @@ def block_statistics(city: CityDataset, artifacts_dir: Path) -> tuple[gpd.GeoDat
     sums["building_count"] = counts
     sums = sums.reindex(frame.index, fill_value=0)
     sums["site_area"] = areas
+    if spatial is not None and spatial[1] is not None:
+        parcels = spatial[2].rename(columns={"build_floor_area": "floor_area"})
+        for key in parcels:
+            sums[key] = parcels[key].reindex(sums.index, fill_value=0)
+        union_area = parcels.site_area.sum()
     fields, totals = density_statistics(sums, union_area)
     return frame.join(fields).join(estimates), totals
 

@@ -21,6 +21,8 @@ def estimated_mask(frame, field):
             "mean_storeys": "floor_area"}.get(field, field)
     count = f"estimated_{area}_count"
     result = frame[count].gt(0) if count in frame else False
+    if field == "mxi":
+        result = frame.estimated_living_area_count.gt(0) | frame.estimated_floor_area_count.gt(0)
     if field == "mean_storeys":
         result |= frame.estimated_footprint_count.gt(0)
     return frame[field].notna() & result

@@ -1,33 +1,26 @@
-import { useState } from 'react';
-import { Breadcrumb, Button, Card, Collapse, Descriptions, Empty, Progress, Space, Table, Tag, theme, Typography } from 'antd';
-import { ArrowLeftOutlined, EyeOutlined } from '@ant-design/icons';
-import { scenarioStates } from './api';
-import type { RiskComponent, RiskGroup, ScenarioResult, ScenarioState } from './api';
-import { criterionValue, syntheticInputsLabel, weightValue } from './metric';
-import { number, percent } from './format';
+import { useState, type ReactNode } from 'react';
+import { Breadcrumb, Button, Card, Collapse, Flex, Select, Tabs, Descriptions, Empty, Progress, Space, Table, Tag, theme, Typography } from 'antd';
+import { ArrowLeftOutlined, FundOutlined, EyeOutlined, LeftOutlined, RightOutlined, TeamOutlined } from '@ant-design/icons';
+import { projectVersion, scenarioStates } from './api';
+import type { BlockDetail, ProfileNode, ProfilePair, RiskComponent, RiskGroup, ScenarioResult, SupportSummary } from './api';
+import { criterionValue, hasDetails, pilotLabel, scorePoints, supportDelta } from './metric';
+import { criterionFacts, millions, number, percent } from './format';
+import { comparisonPrecision, hasExternalEffect, supportRows, type SupportRow } from './indicatorCatalog';
 import SupportProfile from './SupportProfile';
 
 const labels: Record<string, string> = {
-  type: 'Правило', threshold: 'Порог', scale: 'Шкала отклонения', horizon: 'Горизонт',
-  limit: 'Предел', unit: 'Единица измерения', numerator: 'Числитель', denominator: 'Знаменатель',
-  threshold_minutes: 'Норматив времени, мин', sign: 'Знак отклонения', rate: 'Ставка за период',
-  periods: 'Количество периодов', currency: 'Валюта', price_basis: 'Уровень цен',
-  baseline: 'Исходное', scenario: 'Проект', passport: 'Паспорт', method: 'Метод',
+  baseline: 'Исходное', scenario: 'Проект',
   violated: 'Нарушений', unknown: 'Проверок без данных', checked: 'Завершённых проверок',
-  violation_ratio: 'Доля нарушений', project: 'В квартале', neighbors: 'У соседей',
+  applicable: 'Применимых проверок', violation_ratio: 'Доля нарушений', project: 'В квартале', neighbors: 'У соседей',
 };
 
 const terms: Record<string, string> = {
-  min: 'Нижняя граница', max: 'Верхняя граница', range: 'Интервал', in: 'Допустимые значения',
-  baseline_minus_scenario: 'Исходное минус проект', signed_difference: 'Изменение с учётом направления',
-  weighted_mean: 'Взвешенное среднее', full_loss: 'Полная потеря достижимости',
-  mandatory_violation: 'Любое обязательное нарушение', compliant: 'Выполнено', violated: 'Нарушено',
+  compliant: 'Выполнено', violated: 'Нарушено',
   unknown: 'Недостаточно данных', not_applicable: 'Неприменимо',
 };
 
 interface Props {
   result: ScenarioResult;
-  state: ScenarioState;
   layerId?: string;
   onLayer: (id?: string) => void;
   onNavigate: () => void;
@@ -38,9 +31,13 @@ function display(value: unknown): string {
   if (typeof value === 'boolean') return value ? 'Да' : 'Нет';
   if (Array.isArray(value)) return value.map(display).join(' · ');
   if (value && typeof value === 'object') return Object.entries(value)
-    .filter(([, entry]) => entry !== null && entry !== undefined)
-    .map(([key, entry]) => labels[key] ? `${labels[key]} ${display(entry)}` : display(entry)).join(' · ');
+    .filter(([key, entry]) => labels[key] && entry != null)
+    .map(([key, entry]) => `${labels[key]} ${display(entry)}`).join(' · ');
   return number(value, 3);
+}
+
+function localRatio(value?:number|null, counts?:{supplied:number;demand:number}) {
+  return <>{number(value,4)}{counts && <div>{counts.supplied} из {counts.demand}</div>}</>;
 }
 
 function Comparison({item}: {item: RiskComponent}) {
@@ -52,7 +49,8 @@ function Comparison({item}: {item: RiskComponent}) {
     const raw = value === 'baseline' ? baseline : value === 'scenario' ? scenario : item.delta;
     const unit = typeof raw === 'number' && item.unit && item.unit!=='б.р.' ? ` ${item.unit}` : '';
     const sign = value === 'delta' && typeof raw === 'number' && raw > 0 ? '+' : '';
-    const amount = item.operation==='k_sd' ? number(raw,4) : change === undefined ? display(raw) : number(raw, 2);
+    const digits = comparisonPrecision(item.delta, item.operation==='k_sd' ? 4 : change === undefined ? 3 : 2);
+    const amount = typeof raw==='number' ? number(raw,digits) : display(raw);
     return {key: String(value), label, children: `${sign}${amount}${unit}`};
   });
   if (change !== undefined) {
@@ -65,23 +63,23 @@ function Comparison({item}: {item: RiskComponent}) {
 function Details({item, result}: {item: RiskComponent; result?: ScenarioResult}) {
   const service = item.service ?? (item.indicator?.startsWith('provision:') ? item.indicator.slice(10) : undefined);
   const norm = service && result?.service_norms?.[service];
-  const indicator = result?.indicators.find(row => row.id === item.indicator);
+  const estimatedAccess = norm && norm.demand_per_1000===null;
+  const indicator = result?.indicators.find(row => row.id === item.indicator || item.indicator_ids?.includes(row.id));
   const entries = [
-    ...Object.entries(item.normalization ?? {}).map(([key, value]) => [labels[key], value]),
-    ['Показатель', indicator?.name],
-    ['Норматив времени, мин', norm && norm.threshold_minutes],
-    ['Спрос на 1 000 жителей', norm && norm.demand_per_1000],
+    ['Доступная площадь, м²', item.available_m2], ['Изменённая площадь, м²', item.changed_m2],
+    ['Показатель', indicator?.visible ? undefined : indicator?.name],
+    ['Вместимость', service && item.is_estimated && !estimatedAccess ? 'Есть восстановленные значения' : undefined],
+    ['Потеря доступности', item.loss], ['Относительная задержка', item.delay],
     ...(['baseline','scenario'] as const).map(state => {
       const row = service && result?.service_totals?.[state][service];
-      return [labels[state] + ' · Удовлетворённый спрос', row ? display(row.supplied)+' из '+display(row.demand) : undefined];
+      return [labels[state] + (estimatedAccess ? ' · Жители в пределах порога' : ' · Удовлетворённый спрос'), row ? display(row.supplied)+' из '+display(row.demand) : undefined];
     }),
     ['Цель достигнута', item.achieved], ['Ущерб', item.damage_parts],
     ['Тип территории', item.settlement?.baseline || item.settlement?.scenario ? item.settlement : undefined],
     ['Исходная проверка', item.baseline_check], ['Проектная проверка', item.scenario_check],
-    ['Вклад в оценку', item.contribution], ['Номер показателя', item.indicator_numbers?.length ? item.indicator_numbers.join(', ') : undefined],
+    ['Вклад, баллы', item.contribution==null ? undefined : scorePoints(item.contribution,true)], ['Номер показателя', item.indicator_numbers?.length ? item.indicator_numbers.join(', ') : undefined],
     ['Нарушение', item.violation_change && {new:'Новое', persistent:'Сохранилось', resolved:'Устранено'}[item.violation_change]],
-    ...Object.entries(item.cash_flows ?? {}).map(([key, value]) => [`Потоки · ${labels[key]}`, value]),
-    ...Object.entries(item.counts ?? {}).map(([key, value]) => [`Проверки · ${labels[key]}`, value]),
+    ...Object.entries(item.counts ?? {}).filter(([key])=>labels[key]).map(([key, value]) => [`Проверки · ${labels[key]}`, value]),
   ].filter(([label, value]) => label && value !== undefined && value !== null);
   if (!entries.length) return null;
   return <Descriptions size="small" column={1} items={entries.map(([label, value]) => ({
@@ -95,7 +93,7 @@ function PopulationAccess({comparison}: {comparison: NonNullable<RiskComponent['
   if (!baseline && !scenario) return null;
   const fields = [
     ['reachable_share', 'Доля достижимых целей', 'б.р.'],
-    ['within_share', 'Доля целей в пределах норматива', 'б.р.'],
+    ['within_share', 'Доля целей в пределах порога', 'б.р.'],
     ['minutes', 'Среднее время достижимых маршрутов', 'мин'],
   ] as const;
   return <Card size="small" title="Доступность по размещению населения" className="scenario-criterion-card">
@@ -116,38 +114,24 @@ function PopulationAccess({comparison}: {comparison: NonNullable<RiskComponent['
 }
 
 const thresholdNames: Record<string,string> = {
-  goals: 'Отклонение от целей', damage: 'Ожидаемый ущерб', support: 'Минимальная поддержка', investment: 'Привлекательность',
+  damage: 'Ожидаемый ущерб', support: 'Минимальная поддержка',
 };
 const checks: Record<string,string> = {
   passed: 'Не сработало', triggered: 'Сработало', unknown: 'Нет данных', not_applicable: 'Неприменимо',
 };
-const financialNames: Record<string,string> = {
-  capex: 'Капитальные затраты', opex: 'Эксплуатационные затраты', revenue: 'Выручка',
-  npv: 'Чистый дисконтированный доход', irr: 'Внутренняя норма доходности',
-  pi: 'Индекс рентабельности', pp: 'Срок окупаемости', roi: 'Рентабельность инвестиций', arr: 'Учётная доходность',
-};
-
-function ScoreBar({value, label, efficiency=false, compact=false}: {
-  value?: number | null; label:string; efficiency?:boolean; compact?:boolean;
+function ScoreBar({value, label, efficiency=false, showValue=true, risk=false}: {
+  value?: number | null; label:string; efficiency?:boolean; showValue?:boolean; risk?:boolean;
 }) {
   const {token} = theme.useToken();
-  const risk = value == null ? null : efficiency ? 1 - value : value;
-  const color = risk == null ? token.colorFillSecondary : risk < 0.5
-    ? `color-mix(in srgb, ${token.colorSuccess}, ${token.colorWarning} ${risk*200}%)`
-    : `color-mix(in srgb, ${token.colorWarning}, ${token.colorError} ${(risk-0.5)*200}%)`;
-  return <div>
-    {!compact && <Typography.Text type="secondary">{label}</Typography.Text>}
-    <div className="score-scale">
-      <Typography.Text type="secondary">0</Typography.Text>
-      {value == null ? <div className="score-track" style={{background:color}} /> :
-        <div className="score-track" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1}
-          aria-valuenow={value} aria-valuetext={criterionValue(value)}>
-          <Progress aria-hidden percent={value*100} showInfo={false} strokeColor={color} status="normal" />
-          <span className="score-marker" style={{left:`${value*100}%`, background:color, borderColor:token.colorBgContainer}} />
-        </div>}
-      <Typography.Text type="secondary">1</Typography.Text>
-      <Typography.Text strong style={{fontSize:token.fontSizeLG}}>{value == null ? '—' : criterionValue(value)}</Typography.Text>
-    </div>
+  if (value==null) return <Typography.Text type="secondary">—</Typography.Text>;
+  return <div className="score-scale">
+    <Progress aria-label={label} aria-valuetext={criterionValue(value)} percent={value*100} showInfo={false} status="normal"
+      strokeColor={efficiency ? token.colorSuccess : risk
+        ? 'linear-gradient(to right, #ffe5e0, #ffb5a9 35%, #ed7775 65%, #963e51)'
+        : token.colorPrimary}
+      styles={risk ? {rail:{containerType:'inline-size'},track:{backgroundSize:'100cqi 100%'}} : undefined}
+      size={efficiency || risk ? 'default' : 'small'} />
+    {!efficiency && showValue && <Typography.Text strong>{scorePoints(value)}</Typography.Text>}
   </div>;
 }
 
@@ -156,172 +140,163 @@ function pendingGoals(item:RiskComponent) {
 }
 
 function riskScore(item:RiskGroup) {
+  if (item.methodology_version===projectVersion) return item.value;
   return item.value ?? item.observed_loss?.maximum ?? item.parks?.project_share ?? item.parks?.share ??
     item.walk_access?.loss ?? (item.id === 'investment' ? item.components.find(part=>part.id==='project')?.value : null);
 }
 
 function riskTag(item:RiskGroup) {
+  if (item.damage_estimate) return <Tag color="gold">{pilotLabel}</Tag>;
   if (item.value == null) return riskScore(item) == null ? <Tag>Нет оценки</Tag> : <Tag color="gold">Частичная оценка</Tag>;
   if (item.id === 'legal' && item.components.some(rule=>rule.id==='park-preservation-1')) return <Tag color="gold">Тестовое условие</Tag>;
+  if (item.is_estimated && item.aggregation==='capitalization_loss') return <Tag color="gold">Прогноз стоимости земли</Tag>;
 }
 
-function RiskSummary({item, result}: {item:RiskGroup; result:ScenarioResult}) {
-  const score = riskScore(item);
-  const parks = item.parks;
+function GroupDetails({item, result}: {item:RiskGroup; result:ScenarioResult}) {
+  const facts = criterionFacts(item);
   const walk = item.walk_access;
-  const parkRule = item.components.find(rule=>rule.id==='park-preservation-1');
-  const total = item.components.find(part=>part.id==='total');
-  const project = item.components.find(part=>part.id==='project');
-  const area = result.passport.block_ids.length === 1 ? 'квартала' : 'выбранных кварталов';
-  if (item.id === 'social') {
-    const groups = item.components.filter(g=>g.value != null);
-    const worst = score && score>0 ? groups.find(g=>g.value===score) : undefined;
-    const declines = worst?.components?.filter(c=>typeof c.delta==='number' && c.delta<0) ?? [];
-    const services = declines.flatMap(axis=>axis.components ?? [])
-      .filter(part=>typeof part.delta==='number' && part.delta<0)
-      .flatMap(part=>part.components ?? [])
-      .filter(service=>typeof service.delta==='number' && service.delta<0);
-    return <>
-      {worst ? <div>Сильнее всего снизилась поддержка группы <strong>«{worst.name}»</strong>.
-        {declines.length===1 && services.length===1 && services[0] ? <> По направлению «{declines[0]?.name}» снизился показатель
-          «{services[0].name}» с {display(services[0].baseline)} до {display(services[0].scenario)}.</>
-          : declines.length>0 && <> Показатели снизились по {declines.length===1 ? 'направлению' : 'направлениям'} {declines.map(c=>'«'+c.name+'»').join(', ')}.</>}</div>
-        : groups.length ? <div>У всех групп с данными поддержка сохранилась или выросла.</div>
-        : <div>Для сравнения нужны данные по четырём направлениям поддержки до и после проекта.</div>}
-      {groups.length>0 && <Typography.Text type="secondary">Риск равен наибольшему снижению поддержки.
-        {groups.length<item.components.length && <> В расчёт вошли {groups.length} из {item.components.length} групп.</>}
-      </Typography.Text>}
-    </>;
-  }
-  if (parks && item.value == null) {
-    const share = parks.project_share ?? parks.share;
-    const scope = parks.project_share != null ? area : 'зоны с соседними кварталами';
-    return <>
-      <div>{parks.new_m2 > 0 ? <>Здания займут <strong>{number(parks.new_m2,2)} м²</strong> ранее свободной земли в парках.
-        Это {criterionValue(share*100,2)} % площади {scope}.</> : 'Здания не займут новых участков в парках.'}</div>
-      <Typography.Text type="secondary">В расчёт вошли только парки. Общий ущерб природе пока неизвестен.</Typography.Text>
-    </>;
-  }
-  if (walk && item.value == null) return <>
-    <div>Доля пеших маршрутов в пределах норматива {walk.baseline===walk.scenario
-      ? <>осталась прежней ({percent(walk.scenario)}).</>
-      : <>{walk.loss>0 ? 'снизилась' : 'выросла'} с {percent(walk.baseline)} до {percent(walk.scenario)}.</>}
-      {!walk.loss && ' Риск возникает только при снижении этой доли.'}</div>
-    <Typography.Text type="secondary">Сравнили время ходьбы от тех же домов до сервисов, которые сменили адрес.
-      Вместимость и поездки на транспорте не учитывали.</Typography.Text>
-  </>;
-  if (parkRule && item.components.length===1) {
-    const rows = parkRule.components?.filter(c=>c.scenario_check!=='not_applicable') ?? [];
-    const count = rows.filter(c=>c.scenario_check==='violated').length;
-    const buildings = new Map(result.building_layers?.scenario.features.map(({properties:p})=>[p.id,p.name]));
-    return <>
-      <div>{count>0 ? <>На свободные участки парков заходят <strong>{count} из {rows.length}</strong> зданий.
-        По условиям теста даже одно нарушение даёт максимальный риск.</>
-          : item.value===0 ? 'Ни одно здание не занимает свободные участки парков.' : 'Для проверки нужны границы парков и зданий.'}</div>
-      <Typography.Text type="secondary">Тест проверяет только сохранность парков. Он не определяет законность проекта.</Typography.Text>
-      {!!rows.length && <Collapse size="small" ghost items={[{key:'checks',label:'Проверка по зданиям',children:
-        <Table size="small" pagination={false} rowKey="id" dataSource={rows} columns={[
-          {title:'Здание',render:(_,row)=>String(buildings.get(row.id) || row.name)},
-          {title:'Занято в парке, м²',align:'right',render:(_,row)=>number(row.scenario,2)},
-          {title:'Условие',render:(_,row)=>display(row.scenario_check)},
-        ]} />
-      }]} />}
-    </>;
-  }
-  if (item.id==='legal' && !item.components.length) return <>
-    {!!result.building_layers?.services?.features.length && <div>Все сервисы проекта разрешены в своих зонах.</div>}
-    <div>В задании нет обязательных правил застройки. Без них правовой риск оценить нельзя.</div>
-  </>;
-  if (item.id==='investment' && total) {
-    const change = (item.value == null ? project : total)?.change_pct;
-    const coverage = total.coverage;
-    return <>
-      {change != null && <div>По прогнозу, стоимость земли {item.value==null ? 'в границах проекта' : 'во всей зоне влияния'}{' '}
-        {change===0 ? 'не изменится' : <>{change<0 ? 'снизится' : 'вырастет'} на <strong>{criterionValue(Math.abs(change),2)} %</strong></>}.
-        {change>=0 ? ' Потерь стоимости нет.' : ' Риск равен доле потери стоимости.'}</div>}
-      {coverage && coverage.comparable<coverage.total
-        ? <Typography.Text type="secondary">Для оценки всей зоны не хватает прогнозов. Есть данные по {coverage.comparable} из {coverage.total} кварталов.</Typography.Text>
-        : item.value==null && <div>{total.reason}</div>}
-    </>;
-  }
+  const parkRule = !result.management_efficiency && item.id==='legal' && item.components.length===1
+    ? item.components.find(rule=>rule.id==='park-preservation-1') : undefined;
+  const rows = parkRule?.components?.filter(c=>c.scenario_check!=='not_applicable') ?? [];
+  const buildings = rows.length ? new Map(result.building_layers?.scenario.features.map(({properties:p})=>[p.id,p.name])) : null;
   return <>
     {item.admissibility_label && <Tag color={item.admissibility==='inadmissible' ? 'red' : undefined}>{item.admissibility_label}</Tag>}
-    {item.reason && <div>{item.reason}</div>}
+    {item.value==null && item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
+    {facts.length>0 && <Descriptions size="small" column={1} items={facts} />}
+    {walk && item.value==null && <Descriptions size="small" column={1} items={[
+      {key:'walk',label:'Пешие маршруты в пределах норматива',children:percent(walk.baseline)+' → '+percent(walk.scenario)},
+    ]} />}
+    {buildings && <Collapse size="small" ghost items={[{key:'checks',label:'Проверка по зданиям',children:
+      <Table size="small" pagination={false} rowKey="id" dataSource={rows} columns={[
+        {title:'Здание',render:(_,row)=>String(buildings.get(row.id) || row.name)},
+        {title:'Занято в парке, м²',align:'right',render:(_,row)=>number(row.scenario,2)},
+        {title:'Условие',render:(_,row)=>display(row.scenario_check)},
+      ]} />
+    }]} />}
   </>;
 }
 
-function Efficiency({result, expanded, navigate}: {
-  result?: ScenarioResult; expanded: boolean; navigate: (next:string[]) => void;
-}) {
-  const item = result?.management_efficiency;
-  const title = item?.name ?? 'Оценка эффективности управления развитием территории';
-  const score = item?.value;
-  const checksWithLimits = item?.checks.filter(check=>check.limit!=null) ?? [];
-  const parts = item?.components.filter(part=>part.value!=null || part.weight!=null ||
-    (part.id==='changes' && item.changes.components?.length) ||
-    (part.id==='time' && (item.calendar.periods?.length || item.calendar.deadlines?.length)) ||
-    (part.id==='goals' && item.target_objects.length)) ?? [];
-  return <Space orientation="vertical" className="full-width">
-    {expanded && <div className="criteria-navigation">
-      <Button type="text" icon={<ArrowLeftOutlined />} onClick={()=>navigate([])}>Назад</Button>
-      <Breadcrumb items={[{title:<Button type="link" size="small" onClick={()=>navigate([])}>Критерии</Button>},{title}]} />
-    </div>}
-    <Card size="small" className="scenario-criterion-card">
-      <div className="score-heading">
-        <Typography.Text strong>{title}</Typography.Text>
-        {!expanded && item && <Button size="small" type="link" onClick={()=>navigate(['efficiency'])}>Подробнее</Button>}
-      </div>
-      {score!=null ? <ScoreBar value={score} efficiency label="Чем выше, тем лучше" /> :
-        expanded ? <div>{!parts.length && !checksWithLimits.length
-          ? 'Для итоговой оценки нужны значения критериев, их веса и пороги. Частичных оценок недостаточно.'
-          : item?.reason || 'Не хватает данных для расчёта.'}</div> : <Tag>Нет оценки</Tag>}
-      {expanded && item?.score!=null && <div>Исходный балл {display(item.score)}. Эффективность равна единице минус этот балл.</div>}
-      {expanded && item?.forced && <Tag color="red">Достигнут предельный порог</Tag>}
-    </Card>
-    {expanded && item && <>
-      {parts.map(part => {
-        const path = part.criterion_path ?? (['land_take','damage'].includes(part.id) ? ['environment',part.id] : [part.id]);
-        const related = result?.criteria.find(g=>g.id===path[0]);
-        return <Card key={part.id} title={part.name} size="small" className="scenario-criterion-card">
-          <Space orientation="vertical" className="full-width">
-            <Space wrap><Typography.Text strong>{display(part.value)}</Typography.Text>
-              {part.weight!=null && <span>Вес {display(part.weight)}</span>}
-              {part.contribution!=null && <span>Вклад {display(part.contribution)}</span>}</Space>
-            {part.reason && <Typography.Text type="secondary">{part.reason}</Typography.Text>}
-            {part.id==='changes' && item.changes.components?.map(area=><div key={area.id}>
-              {area.name} · {display(area.changed_m2)} из {display(area.available_m2)} м² · Вес {display(area.weight)}
-            </div>)}
-            {part.id==='time' && item.calendar.periods?.map(p=><div key={p.period}>
-              Период {p.period} · {p.events.join(', ')} {p.objects?.join(', ')} · Эффект {display(p.effect)} · Накоплено {display(p.cumulative)}
-            </div>)}
-            {part.id==='time' && item.calendar.deadlines?.map(d=><div key={d.id}>
-              {d.name} · Срок {d.deadline} · {d.first_reached ? 'Достигнута в периоде '+d.first_reached :
-                d.achieved===false ? 'Не достигнута' : 'Нет полного ряда'}
-            </div>)}
-            {part.id==='goals' && item.target_objects.map(t=><div key={t.id}>
-              {t.id} · {!t.present ? 'Отсутствует' : t.differences.length ? 'Расхождения в полях '+t.differences.join(', ') : 'Подтверждён'}
-            </div>)}
-            {related && !pendingGoals(related) && <Button size="small" onClick={()=>navigate(['efficiency', ...path])}>Подробнее</Button>}
-          </Space>
-        </Card>;
-      })}
-      {!!checksWithLimits.length && <Card size="small" title="Предельные условия">
-        <Space orientation="vertical">{checksWithLimits.map(c=><div key={c.id}>
-          <div>{thresholdNames[c.id]}</div>
-          {display(c.actual)} {c.sign} {display(c.limit)} {c.unit} · {checks[c.status]}
-          {c.id==='investment' && item.finance.metric && <div>{financialNames[item.finance.metric]}</div>}
-        </div>)}</Space>
-      </Card>}
-    </>}
+function SupportComparison({summary, groups}: {summary:SupportSummary; groups:RiskComponent[]}) {
+  const {baseline:b, scenario:s, selected_count:total, loss, loss_groups} = summary;
+  const names = (ids:string[]) => ids.map(id=>groups.find(g=>g.id===id)?.name ?? id).join(', ');
+  const bounds = (label:string, state:SupportSummary['baseline']) => <div>
+    <strong>{label} · {state.count} из {total}</strong>{' '}
+    {state.reason ?? (state.gap===0 ? <>Одинаковая поддержка · {names(state.min_groups)}</> :
+      <>Минимум · {names(state.min_groups)}<br/>Максимум · {names(state.max_groups)}</>)}
+  </div>;
+  return <Space orientation="vertical" size="small" className="full-width">
+    <Table size="small" pagination={false} rowKey="name" dataSource={[
+      {name:'Уровень поддержки', before:b.mean, after:s.mean, delta:summary.mean_delta},
+      {name:'Разрыв между группами', before:b.gap, after:s.gap, delta:summary.gap_delta},
+    ]} columns={[
+      {title:'Оценка',dataIndex:'name'},
+      {title:'До',align:'right',render:(_,r)=>number(r.before,4)},
+      {title:'После',align:'right',render:(_,r)=>number(r.after,4)},
+      {title:'Изменение',align:'right',render:(_,r)=>number(r.delta,4)},
+    ]}/>
+    <div><strong>Риск ухудшения · {number(loss,4)}</strong>
+      {!!loss_groups.length && <div>Наибольшее снижение · {names(loss_groups)}</div>}
+      {summary.reason && <div>{summary.reason}</div>}
+    </div>
+    {bounds('До',b)}
+    {bounds('После',s)}
   </Space>;
 }
 
-export default function ScenarioCriteriaPanel({result, state, layerId, onLayer, onNavigate}: Props) {
+function SocialDimensions({rows}: {rows:RiskComponent[]}) {
+  const data = rows.map(({components,...row})=>components?.length ? {...row,components} : row);
+  return <Table<RiskComponent> size="small" rowKey="id" pagination={false} scroll={{x:510}}
+    dataSource={data} expandable={{childrenColumnName:'components',expandRowByClick:true}}
+    columns={[
+      {title:'Направление и показатели', render:(_,row)=><>
+        {row.name}
+        {(row.baseline!=null || row.scenario!=null) && <div>
+          {number(row.baseline,comparisonPrecision(row.delta,4))} → {number(row.scenario,comparisonPrecision(row.delta,4))}
+          {row.unit && row.unit!=='б.р.' && ' '+row.unit}
+          {typeof row.delta==='number' && <> ({row.delta>0 ? '+' : ''}{criterionValue(row.delta,4)})</>}
+        </div>}
+        {row.value==null && row.reason && <div><Typography.Text type="secondary">{row.reason}</Typography.Text></div>}
+      </>},
+      {title:'Риск', align:'right', render:(_,row)=>scorePoints(row.value)},
+      {title:'Вес', align:'right', render:(_,row)=>percent(row.weight)},
+      {title:'Вклад, баллы', align:'right', render:(_,row)=>scorePoints(row.contribution,true)},
+    ]} />;
+}
+
+function Efficiency({item, groups, navigate, layerButton}: {
+  item: NonNullable<ScenarioResult['management_efficiency']>;
+  groups: RiskGroup[];
+  navigate: (next:string[]) => void;
+  layerButton: (group:RiskGroup, compact:boolean)=>React.ReactNode;
+}) {
+  const limits = item.checks.filter(row=>row.limit!=null);
+  const equalWeight = item.components[0]?.weight;
+  const uniform = equalWeight!=null && item.components.every(row=>row.weight===equalWeight);
+  const denied = item.admissibility==='inadmissible';
+  const allowed = item.admissibility==='admissible';
+  return <Card size="small" className="efficiency">
+    <Space orientation="vertical" size="middle" className="full-width">
+      <div>
+        <Typography.Title level={5}>{item.name}</Typography.Title>
+        <div className="score-heading">
+          <Space align="baseline">
+            <Typography.Title level={1} style={{margin:0}}>{scorePoints(item.value)}</Typography.Title>
+            <Typography.Text type="secondary">из 100</Typography.Text>
+          </Space>
+          {item.admissibility_label && <Tag color={denied ? 'red' : allowed ? 'green' : undefined}>
+            {denied ? 'Не прошёл проверку задания' : allowed ? 'Прошёл проверку задания' : item.admissibility_label}
+          </Tag>}
+        </div>
+        {item.value!=null && <ScoreBar value={item.value} efficiency label={item.name} />}
+        {item.forced && <Tag color="red">Достигнут предельный порог</Tag>}
+        {item.value==null && <div>Рассчитано критериев {item.components.filter(part=>part.value!=null).length} из {item.components.length}</div>}
+        {item.value==null && item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
+      </div>
+      <div>
+        <div className="score-heading score-caption">
+          <Typography.Text strong>Критерии</Typography.Text>
+          {uniform && <Typography.Text type="secondary">Вес каждого критерия {percent(equalWeight)}</Typography.Text>}
+        </div>
+        <Table<RiskComponent> size="small" rowKey="id" pagination={false} dataSource={item.components}
+          columns={[
+            {title:'Критерий', render:(_,row)=>{
+              const group = groups.find(g=>g.id===row.id);
+              return <div>
+                <Typography.Link onClick={()=>navigate([row.id])}>{row.name}</Typography.Link>
+                {group?.damage_estimate && <div><Tag color="gold">{pilotLabel}</Tag></div>}
+                {row.value==null && row.reason && <div><Typography.Text type="secondary">{row.reason}</Typography.Text></div>}
+              </div>;
+            }},
+            {title:'Риск из 100', align:'right', className:'risk-column', render:(_,row)=>
+              <ScoreBar value={row.value} label={row.name} />},
+            {title:'Вес', hidden:uniform, align:'right', render:(_,row)=>percent(row.weight)},
+            {title:'Потеря, баллы', align:'right', render:(_,row)=><Typography.Text strong>{scorePoints(row.contribution)}</Typography.Text>},
+            {title:'', align:'right', render:(_,row)=>{
+              const group = groups.find(g=>g.id===row.id);
+              return <Space size={2}>
+                {group && layerButton(group,true)}
+                <Button type="text" size="small" icon={<RightOutlined />} aria-label={'Подробнее · '+row.name}
+                  onClick={()=>navigate([row.id])} />
+              </Space>;
+            }},
+          ]} />
+      </div>
+      {!!limits.length && <Collapse size="small" ghost items={[{key:'limits', label:'Результаты проверок',children:<>
+        {limits.map(c=><div key={c.id}>
+          {thresholdNames[c.id]} · {checks[c.status]}
+        </div>)}
+      </>}]} />}
+    </Space>
+  </Card>;
+}
+
+export default function ScenarioCriteriaPanel({result, layerId, onLayer, onNavigate}: Props) {
   const [path, setPath] = useState<string[]>([]);
   const navigated: RiskComponent[] = [];
-  let entries: RiskComponent[] = result.criteria;
-  const fromSummary = path[0]==='efficiency';
-  for (const id of fromSummary ? path.slice(1) : path) {
+  const summary = result.management_efficiency;
+  const diagnostics = summary?.diagnostics ?? [];
+  let entries: RiskComponent[] = [...result.criteria,...diagnostics];
+  for (const id of path) {
     const item = entries.find(entry => entry.id === id);
     if (!item) break;
     navigated.push(item);
@@ -329,92 +304,161 @@ export default function ScenarioCriteriaPanel({result, state, layerId, onLayer, 
   }
   const current = navigated.at(-1);
   const navigate = (next: string[]) => {setPath(next); onNavigate();};
-  const layerButton = (item: RiskComponent) => {
-    if (item.id === 'investment' || navigated[0]?.id === 'investment') return null;
+  const layerButton = (item: RiskComponent, compact=false) => {
+    if (!summary &&
+        (item.id === 'investment' || navigated[0]?.id === 'investment')) return null;
     const id = result.layers.find(candidate => candidate.id === (item.layer_id ?? item.id))?.id;
-    if (!id) return null;
+    if (!id || (item!==current && id===current?.layer_id) || !hasExternalEffect(result, id)) return null;
     const active = id === layerId;
-    return <Button size="small" icon={<EyeOutlined />} type={active ? 'primary' : 'default'}
-      onClick={() => onLayer(active ? undefined : id)}>{active ? 'Скрыть слой' : 'Показать слой'}</Button>;
+    const action = active ? 'Скрыть слой' : 'Показать слой';
+    return <Button size="small" aria-label={action+' · '+item.name} aria-pressed={active}
+      icon={<EyeOutlined />} type={active ? 'primary' : compact ? 'text' : 'default'}
+      onClick={() => onLayer(active ? undefined : id)}>{compact ? null : action}</Button>;
   };
-  const formatScore = (item: RiskComponent) => item.value === null || item.value === undefined ? '—' : criterionValue(item.value);
+  const formatScore = (item: RiskComponent) => scorePoints(item.value);
   const profile = current?.operation === 'k_sd' && current.components?.length === 4 ? current.components : undefined;
   const group = (current ? navigated[0] : undefined) as RiskGroup | undefined;
+  const inputs = new Set(current===group
+    ? group?.indicator_links?.map(link=>link.indicator)
+    : current?.indicator_ids);
+  const dimensions = current===group ? group?.dimensions : undefined;
   const titleOf = (item: RiskComponent) => item.id === 'goals' ? 'Риск несоответствия целям развития' : item.name;
 
-  const finance = result.management_efficiency?.finance;
-  const finances = Object.entries(finance?.values ?? {}).filter(([,value])=>value!=null);
+  const part = summary?.components.find(row=>row.id===group?.id);
+  const score = group && riskScore(group);
+  const inputRows = result.indicators.filter(row=>inputs.has(row.id) && row.visible!==false)
+    .sort((a,b)=>(a.number || 'я').localeCompare(b.number || 'я','ru',{numeric:true}));
   const isSocial = group?.id==='social';
   const unavailable = isSocial ? entries.filter(row=>row.value==null) : [];
   const visible = entries.filter(row=>{
+    if (summary && !current) return false;
+    if (current===group && (group?.id==='damage' || group?.id==='land_take') &&
+        inputRows.some(input=>input.id===row.id)) return false;
     if (isSocial) return row.value!=null;
-    if (current?.id==='investment' && row.coverage && row.coverage.comparable < row.coverage.total) return false;
+    if (!summary && current?.id==='investment' && row.coverage && row.coverage.comparable < row.coverage.total) return false;
     if (current===group && group?.parks && group.value==null) return false;
-    if (current?.id==='legal' && entries.length===1 && row.id==='park-preservation-1') return false;
+    if (!summary && current?.id==='legal' && entries.length===1 && row.id==='park-preservation-1') return false;
     return true;
   });
+  const areaGroups = current?.operation==='k_sd' && group?.areas
+    ? Object.entries(group.areas).flatMap(([key,area])=>{
+      const row = area.groups.find(g=>g.id===current.id);
+      if (!row) return [];
+      return [{...row,id:key,name:key==='project' ? 'Проектные кварталы' : 'Затронутые кварталы вне проекта'}];
+    }) : [];
   const more = (item:RiskComponent) => <Button size="small" type="link"
     onClick={()=>navigate([...path,item.id])}>Подробнее</Button>;
   const socialTable = (rows:RiskComponent[]) => <Table size="small" rowKey="id" pagination={false}
     dataSource={rows} scroll={{x:510}} columns={[
       {title:group===current ? 'Поддержка группы' : 'Показатель', render:(_,row)=><div>
-        {row.name}{row.weight!=null && <div><Typography.Text type="secondary">Вес {weightValue(row.weight)}</Typography.Text></div>}
-        {!result.is_synthetic && row.is_synthetic && <Tag color="gold">{syntheticInputsLabel}</Tag>}
+        {row.name}
+        {row.value==null && row.reason && <div><Typography.Text type="secondary">{row.reason}</Typography.Text></div>}
+        {row.weight!=null && <div><Typography.Text type="secondary">Вес {percent(row.weight)}</Typography.Text></div>}
       </div>},
-      {title:'Исходное',align:'right',render:(_,row)=>number(row.baseline,4)},
-      {title:'Проект',align:'right',render:(_,row)=>number(row.scenario,4)},
+      {title:'Исходное',align:'right',render:(_,row)=>number(row.baseline,comparisonPrecision(row.delta,4))},
+      {title:'Проект',align:'right',render:(_,row)=>number(row.scenario,comparisonPrecision(row.delta,4))},
       {title:group===current ? 'Риск' : 'Изменение',align:'right',render:(_,row)=>group===current
-        ? formatScore(row) : display(row.delta)},
+        ? formatScore(row) : number(row.delta,comparisonPrecision(row.delta,4))},
       {title:'',render:(_,row)=>row.status!=='disabled' && (row.components?.length || row.service || row.layer_id)
         ? more(row) : null},
     ]} />;
 
-  if (fromSummary && !current) return <Efficiency result={result} expanded navigate={navigate} />;
   return <Space orientation="vertical" size="small" className="criteria-panel">
-    {!current && <Typography.Text strong>Критерии</Typography.Text>}
+    {summary && !current && <Efficiency item={summary} groups={result.criteria} navigate={navigate} layerButton={layerButton} />}
+    {!summary && !current && <Typography.Text strong>Критерии</Typography.Text>}
     {current && <>
       <div className="criteria-navigation">
-        <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate(path.slice(0, -1))}>Назад</Button>
+        <Button type="text" aria-label="Назад" icon={<ArrowLeftOutlined />} onClick={() => navigate(path.slice(0, -1))} />
         <Breadcrumb items={[
           {title: <Button type="link" size="small" onClick={() => navigate([])}>Критерии</Button>},
-          ...(fromSummary ? [{title:<Button type="link" size="small" onClick={()=>navigate(['efficiency'])}>Эффективность</Button>}] : []),
           ...navigated.slice(0,-1).map((item, index) => ({title:
-            <Button type="link" size="small" onClick={() => navigate(path.slice(0, index + (fromSummary ? 2 : 1)))}>{titleOf(item)}</Button>})),
-          {title:titleOf(current)},
+            <Button type="link" size="small" onClick={() => navigate(path.slice(0, index + 1))}>{titleOf(item)}</Button>})),
         ]} />
       </div>
       <Card size="small" className="scenario-criterion-card">
         <Space orientation="vertical" className="full-width">
           {group && current === group ? <>
-            <Space wrap><Typography.Text strong>{titleOf(group)}</Typography.Text>{riskTag(group)}{layerButton(current)}</Space>
-            <RiskSummary item={group} result={result} />
-            {riskScore(group)!=null && <ScoreBar value={riskScore(group)} label={titleOf(group)} compact />}
+            <div className="score-heading">
+              <Space wrap><Typography.Text strong>{titleOf(group)}</Typography.Text>{riskTag(group)}</Space>
+              {layerButton(current)}
+            </div>
+            <div>
+              <div className="score-heading">
+                <Typography.Text strong>Риск {scorePoints(score,true)} из 100</Typography.Text>
+                {part && <Space wrap size="middle">
+                  <Typography.Text type="secondary">Вес {percent(part.weight)}</Typography.Text>
+                  <Typography.Text>Потеря баллов {scorePoints(part.contribution,true)}</Typography.Text>
+                </Space>}
+              </div>
+              {score!=null && <ScoreBar showValue={false} value={score} label={titleOf(group)} />}
+            </div>
+            <GroupDetails item={group} result={result} />
           </> : <>
             <Space wrap>
               <Typography.Text strong>{titleOf(current)}</Typography.Text>
               {current.operation==='k_sd' && current.value!=null && <span>Риск {formatScore(current)}</span>}
-              {current.weight != null && <Typography.Text type="secondary">Вес {weightValue(current.weight)}</Typography.Text>}
+              {current.weight != null && <Typography.Text type="secondary">Вес {percent(current.weight)}</Typography.Text>}
               {layerButton(current)}
             </Space>
-            {current.reason && <Typography.Text type="secondary">{current.reason}</Typography.Text>}
+            {current.value==null && current.reason && <Typography.Text type="secondary">{current.reason}</Typography.Text>}
             <Comparison item={current} />
+            {current.comparable && current.coverage && current.coverage.comparable < current.coverage.total && <>
+              <Typography.Text strong>Сопоставимая часть · {current.coverage.comparable} из {current.coverage.total} кварталов</Typography.Text>
+              <Comparison item={{id:current.id,name:current.name,unit:current.unit,...current.comparable}} />
+            </>}
             {current.operation!=='k_sd' && <Details item={current} result={result} />}
           </>}
+          {!!inputRows.length && <Collapse size="small" key={current.id}
+            defaultActiveKey={inputRows.length<=8 ? ['inputs'] : []} items={[{
+              key:'inputs', label:'Исходные показатели ('+inputRows.length+')',
+              children:<Table size="small" rowKey="id" pagination={false} scroll={{x:510}} dataSource={inputRows} columns={[
+                {title:'Показатель', render:(_,input)=><>
+                  {[input.number,input.name].filter(Boolean).join(' ')}
+                  {input.unit && input.unit!=='б.р.' && ', '+input.unit} {layerButton(input,true)}
+                  {input.reason && <div><Typography.Text type="secondary">{input.reason}</Typography.Text></div>}
+                </>},
+                ...scenarioStates.map(({value,label})=>({key:value,title:label,align:'right' as const,
+                  render:(_:unknown,row:typeof inputRows[number])=>{
+                    const raw=row[value];
+                    const sign=value==='delta' && typeof raw==='number' && raw>0 ? '+' : '';
+                    return sign+number(raw,comparisonPrecision(row.delta,row.precision ?? 3));
+                  },
+                })),
+              ]} />,
+            }]} />}
         </Space>
       </Card>
+      {!!areaGroups.length && <Table size="small" rowKey="id" pagination={false} dataSource={areaGroups} scroll={{x:500}} columns={[
+        {title:'Поддержка',dataIndex:'name'},
+        ...scenarioStates.map(({value,label})=>({key:value,title:label,align:'right' as const,
+          render:(_:unknown,row:RiskComponent)=>number(row[value],comparisonPrecision(row.delta,4))})),
+        {title:'Риск',align:'right',render:(_,row)=>scorePoints(row.value)},
+      ]} />}
       {profile && <div className="profile-pair">{(['baseline', 'scenario'] as const).map(profileState =>
         <SupportProfile key={profileState} name={current.name} dimensions={profile.map(item => ({
           value: typeof item[profileState] === 'number' ? item[profileState] : null, precision: 3,
         }))} stateLabel={scenarioStates.find(item => item.value === profileState)?.label} />)}</div>}
-      {current.id==='investment' && finance && finances.length>0 && <Card size="small" title="Показатели инвестора">
-        <Space orientation="vertical">{finances.map(([id, value])=>{
-          const percent=['irr','roi','arr'].includes(id);
-          const unit=percent ? '%' : id==='pp' ? 'пер.' : id==='pi' ? '' : finance.currency;
-          return <div key={id}>{financialNames[id]} · {display(percent ? value!*100 : value)} {unit}</div>;
-        })}</Space>
-      </Card>}
+      {current.service && group?.areas && <Table size="small" rowKey="id" pagination={false}
+        dataSource={Object.entries(group.areas).map(([id,area])=>{
+          const kind = current.service!;
+          return {id,before:area.service_totals?.baseline[kind],after:area.service_totals?.scenario[kind],
+            ...area.provision?.[kind]};
+        })} columns={[
+          {title:'Обеспеченность',render:(_,row)=>row.id==='project' ? 'Проектные кварталы' : 'Затронутые кварталы вне проекта'},
+          {title:'Исходное',align:'right',render:(_,row)=>localRatio(row.baseline,row.before)},
+          {title:'Проект',align:'right',render:(_,row)=>localRatio(row.scenario,row.after)},
+          {title:'Изменение',align:'right',render:(_,row)=>number(row.delta,comparisonPrecision(row.delta,4))},
+        ]} />}
       {current.comparison && <PopulationAccess comparison={current.comparison} />}
     </>}
+    {!!dimensions?.length && <SocialDimensions rows={dimensions} />}
+    {current===group && group?.support_summary && <Collapse size="small" items={[
+      {key:'all',label:'Сравнение социальных групп',children:
+        <SupportComparison summary={group.support_summary} groups={group.components}/>},
+      ...Object.entries(group.areas ?? {}).flatMap(([key,area])=>
+        area.support_summary ? [{key,label:key==='project' ? 'Проектные кварталы' : 'Затронутые кварталы вне проекта',
+          children:<SupportComparison summary={area.support_summary} groups={area.groups}/>}] : []),
+    ]} />}
     {isSocial && !!visible.length && socialTable(visible)}
     {!!unavailable.length && <Collapse size="small" ghost items={[{key:'missing',
       label:'Недостаточно данных ('+unavailable.length+')', children:socialTable(unavailable)}]} />}
@@ -422,30 +466,233 @@ export default function ScenarioCriteriaPanel({result, state, layerId, onLayer, 
       <div className="score-heading">
         <Space wrap size="small">
           <Typography.Text strong>{titleOf(item)}</Typography.Text>
-          {!current && (pendingGoals(item) ? <Tag color="blue">В разработке</Tag> : riskTag(item as RiskGroup))}
-          {!result.is_synthetic && item.is_synthetic && <Tag color="gold">{syntheticInputsLabel}</Tag>}
+          {!current && (item.status==='disabled' ? <Tag>Отключено</Tag> : pendingGoals(item) ? <Tag color="blue">В разработке</Tag> : riskTag(item as RiskGroup))}
         </Space>
         {item.status!=='disabled' && !pendingGoals(item) && <Space wrap size="small">
           {layerButton(item)}
-          {(!current || !!item.components?.length || (!!item.normalization && item.change_pct===undefined)) && more(item)}
+          {(!current || hasDetails(item)) && more(item)}
         </Space>}
       </div>
-      {!current ? <>
-        {riskScore(item as RiskGroup)!=null && <ScoreBar value={riskScore(item as RiskGroup)} label={titleOf(item)} compact />}
-        {item.value != null && state !== 'scenario' && <Typography.Text type="secondary">
-          {scenarioStates.find(option => option.value === state)?.label} {display(state === 'baseline' ? item.baseline_value : item.delta)}
-        </Typography.Text>}
-      </> : <>
+      {!current ? <ScoreBar value={riskScore(item as RiskGroup)} label={titleOf(item)} /> : <>
         <Space wrap>
-          {item.change_pct===undefined && <Typography.Text strong>{formatScore(item)}
-            {item.raw_value === undefined && item.unit ? ' '+item.unit : ''}</Typography.Text>}
-          {item.weight != null && <Typography.Text type="secondary">Вес {weightValue(item.weight)}</Typography.Text>}
+          {item.change_pct===undefined && (item.value!=null || (item.baseline==null && item.scenario==null)) &&
+            <Typography.Text strong>{formatScore(item)}{item.value!=null && ' из 100'}</Typography.Text>}
+          {item.weight != null && <Typography.Text type="secondary">Вес {percent(item.weight)}</Typography.Text>}
         </Space>
-        {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
+        {item.value==null && item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
         <Comparison item={item} />
       </>}
     </Card>)}
-    {!current && <Efficiency result={result} expanded={false} navigate={navigate} />}
+    {!current && !!diagnostics.length && <Collapse size="small" items={[{
+      key:'diagnostics', label:'Дополнительные проверки', children:<Space orientation="vertical" className="full-width">
+        {diagnostics.map(item=><div className="score-heading" key={item.id}>
+          <Typography.Text strong>{item.name}</Typography.Text>
+          <Space>{layerButton(item)}{more(item)}</Space>
+        </div>)}
+      </Space>,
+    }]} />}
     {!entries.length && !current && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Нет оценок" />}
   </Space>;
+}
+
+export const axisLabels=['Доход','Траты','Развитие','Риски'];
+export type SupportView='all'|'risk'|number;
+const valueText=(n:number|null)=>n==null ? '—' : criterionValue(n);
+
+export function ScenarioScore({result,detail}:{result:ScenarioResult;detail?:BlockDetail}) {
+  const score=result.scopes?.assessment ? result.scopes.assessment.row.efficiency : detail?.efficiency;
+  return <Flex vertical gap="small">
+    <Card size="small">
+      <Flex align="center" justify="space-between" gap="middle" className="score-heading">
+        <Typography.Text strong style={{flex:'1 1 235px'}}>Эффективность процесса управления развитием территорий</Typography.Text>
+        <Typography.Title level={3} style={{margin:0}}>{valueText(score ?? null)}</Typography.Title>
+      </Flex>
+      {score!=null && <ScoreBar value={score} label="Эффективность" efficiency/>}
+    </Card>
+    {detail?.reason && <Typography.Text type="secondary">{detail.reason}</Typography.Text>}
+    {result.admission?.admissibility==='inadmissible' && <Tag color="red">{result.admission.admissibility_label}</Tag>}
+  </Flex>;
+}
+
+const comparisonColumns=(['baseline','scenario','delta'] as const).map((side,i)=>({
+  title:['Было','Стало','Изменение'][i],align:'right' as const,key:side,
+  render:(_:unknown,row:ProfilePair & Pick<ProfileNode,'baseline_weight'|'scenario_weight'>)=>{
+    const weight=side==='delta'?undefined:row[side==='baseline'?'baseline_weight':'scenario_weight'];
+    const value=row[side];
+    if(side==='delta' && value!=null)return <Typography.Text
+      type={Math.abs(value)<=1e-12?undefined:value>0?'success':'danger'}>{supportDelta(value)}</Typography.Text>;
+    return <>{valueText(value)}
+      {weight!=null && <div><Typography.Text type="secondary">Вес {valueText(weight)}</Typography.Text></div>}</>;
+  },
+}));
+
+function RiskCard({item, value, label, icon, children, defaultOpen=false}:{
+  item:RiskGroup; value:number|null; label:string; icon:ReactNode; children:ReactNode; defaultOpen?:boolean;
+}) {
+  const [expanded,setExpanded]=useState(defaultOpen);
+  const toggle=()=>setExpanded(open=>!open);
+  return <Card size="small" className="block-risk">
+    <Tabs size="small" styles={{header:{marginBottom:0},indicator:{display:'none'}}} onTabClick={toggle}
+      tabBarExtraContent={<Space>
+        <Typography.Title level={4} style={{margin:0}} aria-label={label+' '+valueText(value)}>{valueText(value)}</Typography.Title>
+        <Button type="text" size="small" aria-expanded={expanded}
+          aria-label={(expanded?'Свернуть':'Развернуть')+' · '+item.name}
+          icon={<RightOutlined rotate={expanded?90:0}/>} onClick={toggle}/>
+      </Space>}
+      items={[{key:item.id,label:<Space wrap>
+        {icon}
+        <Typography.Text strong>{item.name}</Typography.Text>
+        {item.weight!=null && <Typography.Text type="secondary">Вес {percent(item.weight)}</Typography.Text>}
+      </Space>,children:<Flex vertical gap={expanded?'small':0}>
+        {value!=null && <ScoreBar value={value} label={label} risk showValue={false}/>}
+        <div hidden={!expanded}>{children}</div>
+      </Flex>}]}/>
+  </Card>;
+}
+
+const landAreas:Record<string,string>={total:'Вся зона',project:'Участок',neighbors:'Соседи'};
+function LandComparison({item}:{item:RiskGroup}) {
+  return <Flex vertical gap="small">
+    {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
+    <Table<RiskComponent> className="land-comparison" size="small" rowKey="id" pagination={false}
+      dataSource={item.components} columns={[
+        {title:'млн ₽',render:(_,row)=>landAreas[row.id] ?? row.name},
+        {title:'Было',align:'right',render:(_,row)=>millions(row.baseline)},
+        {title:'Стало',align:'right',render:(_,row)=>millions(row.scenario)},
+        {title:'Изменение',align:'right',render:(_,row)=>{
+          const delta=row.delta;
+          if(typeof delta!=='number')return '—';
+          return <Typography.Text type={delta>0?'success':delta<0?'danger':undefined}>
+            {millions(delta,true)}
+            {row.change_pct!=null && <div>{supportDelta(row.change_pct)}&nbsp;%</div>}
+          </Typography.Text>;
+        }},
+      ]}/>
+  </Flex>;
+}
+
+interface BlockProps {
+  economicLayer?:string;
+  onEconomicLayer:(id?:string)=>void;
+  supportView:SupportView;
+  onSupportView:(value:SupportView)=>void;
+  result:ScenarioResult;
+  detail:BlockDetail;
+  groupId:string;
+  onGroup:(id:string)=>void;
+  onLayer?:()=>void;
+  selectedInput?:string;
+  onInput:(id:string)=>void;
+}
+
+export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,selectedInput,supportView,onSupportView,
+                               economicLayer,onEconomicLayer}:BlockProps) {
+  const economic=result.criteria.find(row=>row.id==='investment');
+  const economicRisk=result.scopes?.assessment?.row.investment;
+  const group=detail.groups.find(row=>row.id===groupId);
+  const social=result.criteria.find(row=>row.id==='social_damage');
+  if (!social) return <Empty/>;
+  const axes=group?.children ?? detail.axes;
+  const assessment=result.scopes?.assessment;
+  const totalRisk=assessment ? assessment.row.social_damage : detail.risk;
+  const risk=typeof totalRisk==='number' ? totalRisk : null;
+  const groupRisk=group?.risk ?? null;
+  const siteLabel=result.passport.block_ids.length===1 ? 'квартал '+result.passport.block_ids[0]!.replace(/^block:/,'') : 'участок';
+  const riskLabel='Риск социального ущерба · '+(assessment ? 'весь сценарий' : siteLabel);
+  const rows=supportRows(detail,groupId,supportView,axisLabels);
+  const profiles=[{value:'',label:'Общий профиль'},...detail.groups.map(row=>({value:row.id,label:row.name}))];
+  const index=profiles.findIndex(option=>option.value===groupId);
+  const previous=profiles[index-1], next=profiles[index+1];
+  const toggle=(view:SupportView,element:HTMLElement)=>{
+    const opening=typeof view==='number' && (view!==supportView || !!economicLayer);
+    onSupportView(opening ? view : 'all');
+    if(opening)requestAnimationFrame(()=>{
+      if(element.getBoundingClientRect().top>window.innerHeight-180)
+        element.scrollIntoView({block:'center'});
+    });
+  };
+  const show=(view:SupportView)=>{
+    onSupportView(!economicLayer && view===supportView?'all':view);
+    onLayer?.();
+  };
+  const profile=<Flex vertical gap="middle" className="block-profile">
+    <Flex vertical gap="small">
+      <Flex align="center" gap="small" wrap>
+        <Space.Compact style={{flex:'1 1 315px',minWidth:0}}>
+          <Button aria-label="Предыдущий профиль" icon={<LeftOutlined/>} disabled={!previous}
+            onClick={()=>previous && onGroup(previous.value)}/>
+          <Select aria-label="Социальная группа" style={{flex:1,minWidth:0}}
+            value={groupId} onChange={onGroup} options={profiles} virtual={false}/>
+          <Button aria-label="Следующий профиль" icon={<RightOutlined/>} disabled={!next}
+            onClick={()=>next && onGroup(next.value)}/>
+        </Space.Compact>
+        {result.scopes && <Button color="primary" variant={!economicLayer && supportView==='risk'?'solid':'filled'}
+          aria-pressed={!economicLayer && supportView==='risk'} icon={<EyeOutlined/>}
+          onClick={()=>show('risk')}>Риск на карте</Button>}
+      </Flex>
+      {!group && detail.known<detail.groups.length && detail.known>0 &&
+        <Typography.Text type="secondary">Сопоставимо {detail.known} из {detail.groups.length} групп</Typography.Text>}
+      {group?.reason && <Typography.Text type="secondary">{group.reason}</Typography.Text>}
+      {group && <div aria-live="polite">
+        <Flex align="center" justify="space-between">
+          <Typography.Text>Риск для группы · {siteLabel}</Typography.Text>
+          <Typography.Text strong>{valueText(groupRisk)}</Typography.Text>
+        </Flex>
+        {groupRisk!=null && <ScoreBar label="Риск для группы" value={groupRisk} risk showValue={false}/>}
+      </div>}
+    </Flex>
+    <Flex vertical gap="small">
+      {(group || detail.known>0) && <SupportProfile name={group?.name ?? 'Все группы'}
+        stateLabel={siteLabel}
+        before={axes.map(a=>a.baseline)} dimensions={axes.map(a=>({value:a.scenario,precision:3}))}/>}
+      <Table<SupportRow> size="small" expandable={{childrenColumnName:'unused'}} rowKey="id" pagination={false} dataSource={rows}
+        rowClassName={row=>!economicLayer && (selectedInput?row.id===selectedInput:row.view===supportView)?'ant-table-row-selected':''}
+        onRow={row=>row.view==null ? (row.layer_id ? {
+          style:{cursor:'pointer'},onClick:()=>onInput(row.id),
+        } : {}) : {
+          style:{cursor:'pointer'},onClick:event=>toggle(row.view!,event.currentTarget),
+        }}
+        columns={[
+          {title:'Тип времяпровождения',render:(_,row)=>{
+            const view=row.view;
+            if(view==null)return <div style={{paddingInlineStart:24}}>
+              {row.layer_id ? <Button type="link" size="small" className="profile-link"
+                aria-pressed={selectedInput===row.id}
+                onClick={event=>{event.stopPropagation();onInput(row.id);}}>{row.name}</Button> : <Typography.Text type="secondary">{row.name}</Typography.Text>}
+            </div>;
+            const active=!economicLayer && supportView===view;
+            return <Button type="text" size="small" className="profile-link"
+              aria-pressed={active && !selectedInput} aria-expanded={view==='all'?undefined:active}
+              icon={view==='all'?undefined:<RightOutlined aria-hidden rotate={active?90:0}/>}
+              onClick={event=>{event.stopPropagation();toggle(view,event.currentTarget);}}>
+              <Typography.Text strong={active}>{row.name}</Typography.Text>
+            </Button>;
+          }},
+          ...comparisonColumns,
+        ]}/>
+    </Flex>
+  </Flex>;
+  return <Flex vertical gap="small">
+    {economic && <RiskCard item={economic} value={typeof economicRisk==='number'?economicRisk:null}
+      label={economic.name} icon={<FundOutlined aria-hidden style={{fontSize:18}}/>}>
+      <Flex vertical gap="small">
+        <Flex align="center" justify="space-between" gap="small" wrap>
+          <Typography.Text strong>Капитализация земли</Typography.Text>
+          <Space wrap>
+            {['land_change_pct','investment'].map(id=>{
+              const active=economicLayer===id;
+              return <Button key={id} color="primary" variant={active?'solid':'filled'} aria-pressed={active}
+                disabled={!economic.components.some(row=>row.coverage?.comparable)}
+                icon={<EyeOutlined/>} onClick={()=>{onEconomicLayer(active?undefined:id);onLayer?.();}}>
+                {id==='investment'?'Риск на карте':'Изменение на карте'}
+              </Button>;
+            })}
+          </Space>
+        </Flex>
+        <LandComparison item={economic}/>
+      </Flex>
+    </RiskCard>}
+    <RiskCard item={social} value={risk} label={riskLabel} defaultOpen
+      icon={<TeamOutlined aria-hidden style={{fontSize:18}}/>}>{profile}</RiskCard>
+  </Flex>;
 }

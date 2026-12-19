@@ -3,11 +3,9 @@
 from dataclasses import replace
 from importlib.metadata import version
 import logging
-import json
 
 import pandas as pd
 import pyarrow.parquet as pq
-from scipy import sparse
 
 from vustbench_core.catalog import CAPACITY_POLICY, fallback_capacity, load_catalog, validate_norms
 from vustbench_core.datasets import load_services
@@ -69,8 +67,8 @@ def _matches_method(run, norm, versions):
     return all(parameters.get(key) == value for key, value in expected.items())
 
 
-def cached_provision(settings: Settings, *, distances=False):
-    """Read counts or sparse travel times only for a compatible, versioned city run."""
+def cached_provision(settings: Settings):
+    """Read counts only for a compatible, versioned city run."""
     graph_path = settings.graph_path or settings.data_dir / "walk.urbangraph"
     if not graph_path.is_file():
         return None
@@ -88,18 +86,6 @@ def cached_provision(settings: Settings, *, distances=False):
             if not _matches_method(run, norm, versions):
                 return None
             directory = store.directory(run["id"])
-            if distances:
-                axes = json.loads((directory / "distances.axes.json").read_bytes())
-                if (axes["cutoff"] != 3 * norm["accessibility"] or axes["unit"] != "minutes"
-                        or axes["absent_value"] != "infinity" or axes["orientation"] != "buildings_by_services"):
-                    return None
-                rows, cols = pd.Index(axes["origins"]), pd.Index(axes["destinations"])
-                if not rows.is_unique or not cols.is_unique or not run["graph"].get("sha256"):
-                    return None
-                matrix = sparse.load_npz(directory / "distances.npz")
-                if matrix.shape != (len(rows), len(cols)):
-                    return None
-                return matrix, rows, cols
             path = directory / "buildings.parquet"
             table = pq.read_table(path, columns=["id", "population", "demand", "supplied_demands_within"],
                                   use_threads=False)

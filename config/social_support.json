@@ -1584,7 +1584,7 @@
     },
     {
       "id": "service:cafe",
-      "name": "Обеспеченность: кафе/столовая",
+      "name": "Обеспеченность: кафе",
       "operation": "service",
       "service": "cafe"
     },

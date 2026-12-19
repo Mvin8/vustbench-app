@@ -14,12 +14,14 @@ export interface IndicatorMap {
   available: boolean;
   layer: LayerName;
   overview_layer?: LayerName;
+  provision_levels?: boolean;
   missing?: boolean;
   capped?: boolean;
   overlays?: LayerName[];
   field: string;
   range: [number, number];
   colors: string[];
+  stops?: number[];
 }
 
 export interface ServiceProvision {
@@ -39,7 +41,10 @@ export interface ServiceProvision {
 }
 
 export interface Indicator {
-  details?: {basis?: string; method?: string; components?: ServiceProvision[];
+  visible?: boolean;
+  is_pilot?: boolean;
+  layer_id?: string | null;
+  details?: {is_estimated?:boolean; source?: string; basis?: string; method?: string; components?: ServiceProvision[];
     period?: string; origin?: string; links?: string[]};
   id: string;
   number: string;
@@ -55,7 +60,7 @@ export interface Indicator {
   is_estimated?: boolean;
   source?: string;
   criterion_id?: string;
-  dependencies?: {id: string; weight?: number}[];
+  dependencies?: unknown[];
   operation?: 'service' | 'unavailable' | 'weighted_mean' | 'k_sd';
   direction?: 'higher_is_better' | 'lower_is_better';
   coverage?: number;
@@ -66,7 +71,35 @@ export interface Indicator {
   map: IndicatorMap | null;
   run_id: string | null;
 }
+export interface CatalogRole {
+  id: string;
+  visible?: boolean;
+  groups?: Indicator['groups'];
+  number:string;
+  name:string;
+  unit:string;
+  comparison_only?:boolean;
+  dependencies:unknown[];
+}
+export interface SettlementProfile {
+  axes: (number | null)[];
+  type_id: string | null;
+  type_name: string | null;
+  reason: string | null;
+}
+export interface SettlementGroup {
+  id: string;
+  name: string;
+  baseline: SettlementProfile;
+  scenario?: SettlementProfile;
+  delta?: (number | null)[];
+  reason?: string | null;
+}
 export interface CityIndicators {
+  profile_services?:string[];
+  typology?: SettlementGroup[];
+  assessment?: CatalogRole[];
+  assessment_groups?: Record<string, string[]>;
   items: Indicator[];
   derived?: Indicator[];
   services?: ServiceProvision[];
@@ -116,6 +149,10 @@ interface ScenarioComparison {
 }
 
 export interface ScenarioIndicator extends ScenarioComparison {
+  definition?: {result_field?:string; calculator?:string};
+  visible?: boolean;
+  is_pilot?: boolean;
+  dependencies?: unknown[];
   source?: Partial<Record<'baseline' | 'scenario', Indicator['details']>>;
   estimated?: Partial<Record<ScenarioState, boolean>>;
   number?: string;
@@ -131,7 +168,9 @@ export interface TravelStats {
 }
 
 export interface RiskComponent extends ScenarioComparison {
+  method?: string;
   coverage?: {comparable:number; total:number};
+  comparable?: {baseline:number|null; scenario:number|null; delta:number|null};
   achieved?: boolean;
   service?: string;
   indicator?: string;
@@ -139,7 +178,6 @@ export interface RiskComponent extends ScenarioComparison {
   damage_parts?: Record<string, number>;
   available_m2?: number;
   changed_m2?: number;
-  deficit?: Record<string, number | null>;
   settlement?: Record<string, string | null>;
   change_pct?: number | null;
   value?: number | null;
@@ -147,6 +185,10 @@ export interface RiskComponent extends ScenarioComparison {
   scenario_value?: number | null;
   contribution?: number | null;
   indicator_numbers?: string[];
+  indicator_ids?: string[];
+  loss?: number | null;
+  delay?: number | null;
+  is_estimated?: boolean;
   violation_change?: 'persistent' | 'new' | 'resolved' | null;
   raw_value?: number | null;
   baseline_raw_value?: number | null;
@@ -170,18 +212,54 @@ export interface RiskComponent extends ScenarioComparison {
   is_synthetic?: boolean;
 }
 
+interface SupportSnapshot {
+  mean:number|null;
+  gap:number|null;
+  count:number;
+  min_groups:string[];
+  max_groups:string[];
+  reason:string|null;
+}
+
+export interface SupportSummary {
+  baseline:SupportSnapshot;
+  scenario:SupportSnapshot;
+  selected_count:number;
+  mean_delta:number|null;
+  gap_delta:number|null;
+  loss:number|null;
+  loss_groups:string[];
+  reason:string|null;
+}
+
 export interface RiskGroup extends RiskComponent {
+  support_summary?: SupportSummary;
+  dimensions?: RiskComponent[];
+  damage_estimate?: {method:string; radius_m:number; source:string};
+  indicator_links?: {indicator:string; path:string[]}[];
+  outside_eligible_m2?: number | null;
   value: number | null;
   status: string;
   components: RiskComponent[];
   admissibility?: string;
   admissibility_label?: string;
+  methodology_version?:string;
+  areas?: Record<string, {value:number|null; groups:RiskComponent[]; support_summary?:SupportSummary; service_totals?: ScenarioResult['service_totals'];
+    provision?:Record<string, {baseline:number|null;scenario:number|null;delta:number|null}>}>;
+  available_ratio?: {baseline:number|null; scenario:number|null};
+  occupation?: {new_m2?:number; free_before_m2?:number|null; released_m2?:number; nature_share?:number|null; is_estimated?:boolean};
   observed_loss?: {maximum:number; groups:number};
   parks?: {share:number; new_m2:number; project_m2:number; contour_m2:number; project_share?:number; project_area_m2?:number} | null;
   walk_access?: {baseline:number; scenario:number; loss:number; types:string[]; residents:number; source:string};
 }
 
+export type ServiceState = Exclude<ScenarioState,'delta'>;
+
 export interface ScenarioLayer {
+  providers?:Partial<Record<ServiceState,LayerData>>;
+  building_services?: Partial<Record<'baseline'|'scenario', string[]>>;
+  building_delta?: boolean;
+  bounds?: City['bounds'];
   id: string;
   name: string;
   unit: string;
@@ -191,30 +269,82 @@ export interface ScenarioLayer {
   precision?: number;
 }
 
+export const projectVersion = 'project-2';
+
 export interface ManagementEfficiency {
+  version: typeof projectVersion;
+  calibrated: boolean;
+  checks: {id:string; actual:number|null; limit:number|null; unit?:string; sign:string; status:string}[];
+  forced: boolean;
+  diagnostics?: RiskGroup[];
+  is_estimated?: boolean;
   name: string;
   score: number | null;
   value: number | null;
-  reason?: string;
-  forced: boolean;
+  reason?: string | null;
   components: RiskComponent[];
-  checks: {id:string; actual:number|null; limit:number|null; unit?:string; sign:string; status:string}[];
-  changes: {components?: RiskComponent[]};
-  calendar: {deadlines?: {id:string; name:string; deadline:number; first_reached:number|null; achieved:boolean|null}[];
-    periods?: {period:number; events:string[]; objects?:string[]; effect:number; cumulative:number}[]; first_reached?: Record<string,number>};
-  finance: {values:Record<string,number|null>; reasons:Record<string,string>; currency?:string; metric?:string; source?:string; price_basis?:string; rate?:number; discounted?:number[]; flows?:number[]};
-  target_objects: {id:string; present:boolean; differences:string[]}[];
+  admissibility?: string;
+  admissibility_label?: string;
+}
+
+export type ProfilePair = Record<ScenarioState, number|null>;
+export interface ProfileNode extends ProfilePair {
+  id:string;
+  name:string;
+  reason?:string;
+  baseline_weight?:number;
+  scenario_weight?:number;
+  children?:ProfileNode[];
+}
+export type ProfileInput = ScenarioIndicator & ProfilePair & {
+  service?:string|null;
+  local?:Record<'baseline'|'scenario',{facilities:number;capacity:number;demand:number;supplied:number}>;
+};
+export interface BlockDetail {
+  support:ProfilePair;
+  reason?:string;
+  run_id:string;
+  block_id:string;
+  bounds:City['bounds'];
+  risk:number|null;
+  efficiency:number|null;
+  known:number;
+  groups:(ProfileNode & {risk:number|null;children:ProfileNode[]})[];
+  axes:ProfilePair[];
+  indicators:ProfileInput[];
+}
+
+type Distribution=Record<'gain'|'loss'|'stable'|'unknown',{blocks:number}>;
+
+export interface AssessmentScope {
+  bounds:City['bounds'];
+  row:{efficiency:number|null; [key:string]:number|boolean|null|undefined};
+  ids?:string[];
+  count:number;
+  distribution:Distribution;
+  group_distributions?:Record<string,Distribution>;
+  loss_any_group?:number;
 }
 
 export interface ScenarioResult {
+  capitalization?:{bounds?:City['bounds']};
+  scopes?:Record<string,AssessmentScope>;
+  block_ids?:string[];
+  admission?:{admissibility:string;admissibility_label:string};
+  typology?: SettlementGroup[];
+  lineage?: {indicators:Record<string,CatalogRole>};
+  blocks?: LayerData;
+  land_blocks?: LayerData;
+  damage_blocks?: LayerData;
+  building_states?: ServiceState[];
   building_layers?: {bounds: City['bounds']; baseline: LayerData; scenario: LayerData; services?: LayerData};
   block_layers: Record<string, Record<string, Record<ScenarioState, number|null> & {
     estimated?: Partial<Record<ScenarioState, boolean>>;
   }>>;
   passport: {block_ids:string[]; blocks:LayerData};
-  service_norms?: Record<string, {threshold_minutes:number; demand_per_1000:number; source:string}>;
+  service_norms?: Record<string, {threshold_minutes:number; demand_per_1000:number|null; source:string}>;
   service_totals?: Record<'baseline'|'scenario',Record<string, {demand:number; supplied:number}>>;
-  management_efficiency?: ManagementEfficiency;
+  management_efficiency?: ManagementEfficiency | null;
   id: string;
   name: string;
   is_synthetic: boolean;
@@ -225,19 +355,33 @@ export interface ScenarioResult {
 }
 
 export type ScenarioMap = {
-  kind: 'assignment';
+  kind: 'baseline';
   baselineId: string;
-  selected: string[];
-  onToggle: (id: string) => void;
 } | {
   kind: 'result';
+  resultId: string;
+  blockId?:string;
+  projectBounds?:City['bounds'];
+  cityBounds?:City['bounds'];
+  service?:{
+    providers?:ScenarioLayer['providers'];
+    input?:ProfileInput;
+    state:ServiceState;
+    onState:(state:ServiceState)=>void;
+    onClose:()=>void;
+  };
+  nearbyBuildings?: boolean;
+  riskLayer?:boolean;
+  changeLayer?:boolean;
+  axis?:number;
   buildings?: ScenarioResult['building_layers'];
   blocks: LayerData;
+  overlay?: LayerData;
+  cascade?: boolean;
   values?: ScenarioResult['block_layers'][string];
   state: ScenarioState;
 };
 
-export const scenarioDownload = (id: string) => `/api/scenarios/${encodeURIComponent(id)}?download=true`;
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -274,17 +418,26 @@ export const api = {
   layer: (layer: LayerName, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/layers/${layer}?${params}`, {signal}),
   scenarioBaselines: (signal: AbortSignal) => request<{items: ScenarioBaseline[]}>('/scenario-baselines', {signal}),
+  blockDetail: (id:string, block:string, signal:AbortSignal) =>
+    request<BlockDetail>(`/scenarios/${encodeURIComponent(id)}/blocks/${encodeURIComponent(block)}`,{signal}),
+  scenarioLayer: (id:string, metric:string, state:ScenarioState, params:URLSearchParams, signal:AbortSignal) =>
+    request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/blocks?metric=${encodeURIComponent(metric)}&state=${state}&${params}`,{signal}),
+  scenarioBuildings: (id: string, metric: string, state: ScenarioState, params: URLSearchParams, signal: AbortSignal) =>
+    request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/buildings?metric=${encodeURIComponent(metric)}&state=${state}&${params}`, {signal}),
   scenarioBlocks: (baseline: string, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/scenario-baselines/${encodeURIComponent(baseline)}/blocks?${params}`, {signal}),
   createAssignment: (baseline: string, blockIds: string[], testProfile?:string) =>
     request<ScenarioAssignment>('/scenario-assignments', {method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({baseline_id: baseline, block_ids: blockIds, generation: true, test_profile:testProfile})}),
-  createScenario: (assignment: ScenarioAssignment, name: string, buildings: File) => {
+      body: JSON.stringify({baseline_id: baseline, block_ids: blockIds, generation: true,
+        management_version:"project-3", test_profile:testProfile})}),
+  createScenario: (assignment: ScenarioAssignment, name: string, buildings: File, services?: File, keepServices = false) => {
     const body = new FormData();
     body.append('assignment_id', assignment.id);
     body.append('assignment_version', assignment.version);
     body.append('name', name);
     body.append('buildings', buildings);
+    if (services) body.append('services', services);
+    if (keepServices) body.append('keep_services', 'true');
     return request<ScenarioResult>('/scenarios', {method: 'POST', body});
   },
 };

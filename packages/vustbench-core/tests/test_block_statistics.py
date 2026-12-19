@@ -57,7 +57,7 @@ def test_block_and_union_ratios(city, tmp_path):
         "area_km2": 0.038, "population": 160, "population_density": 160 / 0.038,
         "building_count": 3, "building_density": 3 / 3.8, "footprint_area": 800,
         "floor_area": 1800, "living_area": 350, "non_living_area": 1450, "gsi": 800 / 38_000, "fsi": 1800 / 38_000,
-        "mean_storeys": 1800 / 800,
+        "mean_storeys": 1800 / 800, "mxi": 350 / 1800,
     })
     assert city_extent(city, tmp_path).items() <= totals.items()
 

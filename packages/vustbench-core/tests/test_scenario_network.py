@@ -131,3 +131,35 @@ def test_mixed_route_requires_explicit_direction_and_transfer_time():
     blocked = travel_comparison(graphs, graphs, origins, targets, targets, modes, transitions=[reverse])["mixed"]
     assert blocked["baseline"]["reachable_share"] == 0
     assert blocked["baseline"]["minutes"] is None
+
+
+def test_pilot_targets_and_relocation():
+    net = {"walk": graph([((0, 0), (100, 0), 10, False)])}
+    mode = dict(target_types=["bus", "metro"], thresholds={"bus": 5, "metro": 12}, allow_partial=True)
+    old, new = locations([(0, 0)], weight=[5]), locations([(100, 0)], weight=[5])
+    goals = locations([(100, 0), (100, 0)], target_type=["bus", "metro"], capacity=[1, 1])
+    def travel(destinations, residents, network):
+        return travel_comparison(net, network, old, goals, destinations, {"walk": mode},
+                                 baseline_population=old, scenario_population=residents)["walk"]
+
+    same = travel(goals.assign(capacity=[50, 100]), old, net)
+    assert same["population_baseline"] == same["population_scenario"]
+    assert same["population_scenario"]["by_target"] == {"bus": 0, "metro": 1}
+    moved = travel(goals, new, net)
+    assert moved["population_scenario"]["within_share"] == 1
+    assert moved["scenario"]["minutes"] == moved["baseline"]["minutes"]
+    assert travel(goals, new, {})["population_scenario"]["within_share"] is None
+
+
+def test_population_by_block_excludes_zero_demand_and_missing_network():
+    net = {"walk": graph([((0, 0), (100, 0), 10, False)])}
+    homes = locations([(0, 0), (100, 0), (0, 0)], weight=[3, 1, 0], block_id=["a", "a", "b"])
+    stops = locations([(100, 0)], target_type=["bus_stop"])
+    settings = dict(target_types=["bus_stop"], threshold_minutes=5, allow_partial=True)
+    by_block = {}
+    travel = travel_comparison(net, {}, homes, stops, stops, {"walk": settings},
+                               baseline_population=homes, scenario_population=homes, within_by_block=by_block)
+    assert travel["walk"]["population_baseline"]["by_target"]["bus_stop"] == .25
+    assert set(by_block) == {("walk", "baseline")}
+    shares = by_block["walk", "baseline"]["bus_stop"]
+    assert shares["a"] == .25 and np.isnan(shares["b"])

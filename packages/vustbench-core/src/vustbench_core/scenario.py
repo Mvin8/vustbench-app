@@ -12,7 +12,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
 from .building_inputs import AREA_ALIASES, DEFAULT_FLOORS, LIVING_RATIO
-from .catalog import CAPACITY_POLICY, fallback_capacity, normalize_capacity
+from .catalog import CAPACITY_POLICY, fallback_capacity
 from .demand import allocate_demand
 
 
@@ -23,7 +23,7 @@ QUANTITIES = {
     "living_area": "м²",
     "non_living_area": "м²",
 }
-SCENARIO_INPUT_VERSION = "scenario-input-v1"
+SCENARIO_INPUT_VERSION = "scenario-input-v2"
 
 
 def collection(layer, label):
@@ -84,12 +84,13 @@ def as_frame(rows, columns=()):
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).set_index("id", drop=False, verify_integrity=True)
 
 
-def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False):
+def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False, generation=False):
     boundary = union_all(blocks.geometry)
     rows, seen = [], set()
     for pos, feature in enumerate(collection(layer, "Здания"), start=1):
         identifier, props = feature_parts(feature, pos, "Здание")
-        identifier = identifier if identifier is not None else f"project:{pos}"
+        generated_id = identifier is None
+        identifier = identifier if not generated_id else f"project:{pos}"
         label = f"Здание {identifier}"
         if identifier in seen:
             raise ValueError(f"{label}: повтор id.")
@@ -108,7 +109,7 @@ def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False
                     props[field] = props[alias]
                     aliases[field] = alias
         floors = props.get("number_of_floors")
-        sources = {}
+        sources = {"id": "generated"} if generated_id else {}
         if floors is not None or not recover_areas:
             floors = number(floors, f"{label}, number_of_floors", positive=True)
             sources["number_of_floors"] = "properties." + aliases.get("number_of_floors", "number_of_floors")
@@ -151,7 +152,7 @@ def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False
         if values["living_area"] is None:
             if not living:
                 fill("living_area", 0.0, "is_living=false")
-            elif recover_areas and values["non_living_area"] is not None:
+            elif (recover_areas or generation) and values["non_living_area"] is not None:
                 fill("living_area", floor_area - values["non_living_area"], "build_floor_area − non_living_area")
                 estimated_living = estimated_floor_area
             elif recovery.get("living_area_ratio") is not None:
@@ -172,6 +173,11 @@ def import_buildings(layer, blocks, metric_crs, recovery, *, recover_areas=False
             values["living_area"] + values["non_living_area"] > floor_area + 1e-6
         ):
             raise ValueError(f"{label}, living_area/non_living_area: сумма превышает build_floor_area.")
+        if generation and None not in (values["living_area"], values["non_living_area"]):
+            if not isclose(values["living_area"] + values["non_living_area"], floor_area, abs_tol=1e-6):
+                raise ValueError(f"{label}: сумма площадей не совпадает с build_floor_area.")
+        if generation and not living and values["population"] not in (None, 0):
+            raise ValueError(f"{label}, population: в нежилом здании не может быть жителей.")
         if values["population"] is None and not living:
             fill("population", 0, "is_living=false")
         elif values["population"] is None and values["living_area"] is not None and recovery.get("population_total") is None:
@@ -269,7 +275,7 @@ def combine_buildings(baseline, blocks, selected, project):
     return source, gpd.GeoDataFrame(pd.concat([outside, project]), geometry="geometry", crs=4326)
 
 
-def import_services(layer, selected, buildings, norms, *, strict=False):
+def import_services(layer, selected, buildings, norms, *, strict=False, allow_zero=False):
     boundary = union_all(selected.geometry)
     rows = []
     occupied = {}
@@ -307,11 +313,26 @@ def import_services(layer, selected, buildings, norms, *, strict=False):
                 props = dict(props, building_id=bid)
         capacity = props.get("capacity")
         if capacity is not None:
-            capacity = number(capacity, f"Сервис {identifier}, capacity", integer=True, positive=strict)
-        capacity, estimated = normalize_capacity(capacity, fallback_capacity(norms[kind]) if capacity is None else 0,
-                                                  identity=identifier)
+            capacity = number(capacity, f"Сервис {identifier}, capacity", integer=True, positive=strict and not allow_zero)
+        estimated = capacity is None
+        source = "supplied"
+        if estimated:
+            norm = norms[kind]
+            matches = set()
+            if strict and linked is not None and not area_estimated:
+                for unit in norm.get("units", []):
+                    value = unit.get("capacity")
+                    if (unit.get("build_floor_area") == area and isinstance(value, Real)
+                            and not isinstance(value, bool) and value > 0 and float(value).is_integer()):
+                        matches.add(int(value))
+            if len(matches) == 1:
+                capacity = matches.pop()
+                source = "catalog:build_floor_area"
+            else:
+                capacity = fallback_capacity(norm)
+                source = CAPACITY_POLICY
         rows.append({**props, "id": identifier, "service_type": kind, "capacity": capacity,
-                     "capacity_estimated": estimated, "capacity_source": CAPACITY_POLICY if estimated else "supplied",
+                     "capacity_estimated": estimated, "capacity_source": source,
                      "area_estimated": area_estimated,
                      "geometry": geom})
     result = as_frame(rows, ("service_type", "capacity", "building_id"))

@@ -176,7 +176,7 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
     def get_indicators() -> dict[str, Any]:
         try:
             result = indicators.publication()
-            if not embedded:
+            if not embedded and not result.get("derived"):
                 derived = land.city_metrics(settings) + [indicators.resolve(d) for d in indicators.block_definitions()]
                 if derived:
                     result["derived"] = derived
@@ -236,7 +236,9 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
             raise HTTPException(404, "Показатель не поддерживает этот слой.")
         try:
             mapped = indicator_id in indicators.statistics.get("block_layers", {})
-            if definition["calculator"] == "city_extent" or mapped:
+            if definition["calculator"] in {"service_provision", "service_provision_group", "access"} and indicators.block_provision is not None:
+                result = indicators.block_provision.layer(row, bounds, zoom, layer)
+            elif definition["calculator"] == "city_extent" or mapped:
                 result = datasets.block_statistics_layer(view["field"], bounds, zoom,
                                                          estimated=mapped and row["is_estimated"])
             elif definition["calculator"] == "service_provision_group":

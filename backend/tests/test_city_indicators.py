@@ -104,14 +104,16 @@ def test_density_maps_and_partial_statistics(settings):
 
     report = prepare_city_indicators(settings)
     by_field = {row["id"]: row for row in report["block_metrics"]}
-    assert len(by_field) == 9
+    assert len(by_field) == 10 and "blocks:mxi" in by_field
     assert by_field["blocks:building_count"]["value"] == 3
     assert by_field["blocks:building_density"]["value"] == pytest.approx(3 / 0.22, rel=0.01)
     assert by_field["blocks:floor_area"]["status"] == "partial"
     assert by_field["blocks:floor_area"]["value"] is None
     with TestClient(create_app(settings)) as transport:
         catalog = transport.get("/api/indicators").json()
-        assert len(catalog["items"]) == 114 and len(catalog["derived"]) == 9
+        assert len(catalog["items"]) == 114
+        assert {r["id"] for r in catalog["derived"]} == set(by_field) | {
+            "demolition", "construction", "expected_damage", "reference_damage"}
         density = next(row for row in catalog["items"] if row["number"] == "3.2")
         assert density["map"]["available"]
         for row in (density, by_field["blocks:building_count"], by_field["blocks:floor_area"]):
@@ -178,7 +180,7 @@ def test_profile_preserves_document_and_strict_fallback(settings, tmp_path):
 
 
 def test_prepare_distinct_layers_and_isolate_failure(settings, monkeypatch):
-    from vustbench_app import __main__
+    from vustbench_app import block_provision
     from vustbench_app.prepare import _prepare_services
 
     data = settings.data_dir
@@ -186,28 +188,26 @@ def test_prepare_distinct_layers_and_isolate_failure(settings, monkeypatch):
         (data / f"services/{name}.geojson").write_bytes((data / "services/fuel.geojson").read_bytes())
     norms = data / "bn_service_types.json"
     fuel, = json.loads(norms.read_text())
-    norms.write_text(json.dumps([fuel, *(dict(fuel, name=n) for n in ("playground", "school", "bakery"))]))
+    norms.write_text(json.dumps([fuel, *(dict(fuel, name=n, demand=10) for n in ("playground", "school", "bakery"))]))
     runs = RunStore(settings.artifacts_dir)
     store = IndicatorStore(settings, DatasetStore(settings, runs), runs)
     calls = []
+    actual = block_provision.provision_totals
 
-    def compute(args):
-        calls.append(args.service)
-        if args.service == "bakery":
+    def compute(buildings, services, norm, graph):
+        calls.append(norm["name"])
+        if norm["name"] == "bakery":
             raise ValueError("Ошибка тестового слоя")
-        run = runs.read(args.run_id)
-        run.update(status="completed", summary={"provision_ratio": 0.5})
-        runs.write(run)
-        return 0
+        return actual(buildings, services, norm, graph)
 
-    monkeypatch.setattr(__main__, "compute", compute)
+    monkeypatch.setattr(block_provision, "provision_totals", compute)
     definitions = store.definitions() + store.social_services()
     assert _prepare_services(store, definitions) == 1
-    # School belongs to both sources, bakery to social support only.
     assert calls == ["bakery", "school"]
     rows = {r["service"]: r for r in store.service_rows()}
     assert "норматива" in rows["restaurant"]["reason"]
-    assert "Ошибка" in rows["bakery"]["reason"]
+    assert rows["bakery"]["reason"] and rows["bakery"]["available"]
+    assert rows["school"]["value"] == 0
     assert set(rows) == {"school", "bakery", "restaurant"}
 
 
@@ -239,11 +239,16 @@ def test_city_group_components_and_strict_profile(settings, monkeypatch, size):
     runs = RunStore(settings.artifacts_dir)
     store = IndicatorStore(settings, DatasetStore(settings, runs), runs)
     group = next(d for d in store.definitions() if d["number"] == "9.7.3")
-    assert set(group["services"]) == {"restaurant", "cafe", "bar", "canteen"}
-    values = [("restaurant", 150114, 382185), ("cafe", 72638, 134572), ("bar", 55801, 107658), ("canteen", 0, 100)]
-    saved = {s: dict(id=s, service=s, summary=dict(total_demand=demand, supplied_within=within))
-             for s, within, demand in values[:size]}
-    monkeypatch.setattr(store, "latest", lambda d, runs=None: saved.get(d["service"]))
+    assert set(group["services"]) == {"restaurant", "cafe", "bar", "bakery"}
+    values = [("restaurant", 150114, 382185), ("cafe", 72638, 134572), ("bar", 55801, 107658), ("bakery", 0, 100)]
+    import pandas as pd
+
+    bp = store.block_provision
+    bp.available = [name for name, *_ in values[:size]]
+    bp.totals = {name: pd.DataFrame(dict(demand=[d], supplied=[w])) for name, w, d in values[:size]}
+    for name in bp.available:
+        bp.norms[name] = dict(name=name, units=[{"capacity": 10}])
+    monkeypatch.setattr(store, "latest", lambda *_: pytest.fail("Запуски ObjectNat не должны использоваться"))
     row = store.resolve(group)
     parts = row["details"]["components"]
     assert len(parts) == 4 and all(p["name"] and (p["run_id"] or p["reason"]) for p in parts)
@@ -253,9 +258,9 @@ def test_city_group_components_and_strict_profile(settings, monkeypatch, size):
     else:
         assert row["value"] is None
     if size == 3:
-        assert [p["name"] for p in parts] == ["рестораны", "кафе", "столовые", "бары"]
-        assert "столовые" not in row["details"]["basis"] and "из 4" not in row["details"]["basis"]
-        assert [p["service"] for p in parts if not p.get("hidden")] == ["restaurant", "cafe", "bar"]
+        assert [p["name"] for p in parts] == ["рестораны", "кафе", "пекарни", "бары"]
+        assert "столовые" not in row["details"]["basis"] and "3 из 4" in row["details"]["basis"]
+        assert [p["service"] for p in parts if p["weight"]] == ["restaurant", "cafe", "bar"]
     if size == 4:
         assert parts[2]["value"] == 0 and not parts[2].get("hidden")
     if size == 3:
@@ -293,10 +298,17 @@ def test_estimates_independent_versions_and_unknown_code(settings):
         zones.to_file(data / f"services/{kind}.geojson")
     rules = data / "land_use_rules.json"
     rules.write_text('{"z":"RESIDENTIAL"}')
+    points = prepare_city_indicators(settings)
+    assert all(r["value"] is None for r in points["items"] if r["number"] in {"1.3", "1.4", "1.5", "1.6"})
+    path = data / "buildings.geojson"
+    buildings = gpd.read_file(path).to_crs(3857)
+    buildings.geometry = buildings.buffer(2)
+    buildings.to_crs(4326).to_file(path)
     report = prepare_city_indicators(settings)
     by_id = {r["number"]: r for r in report["items"]}
-    assert by_id["1.4"]["value"] == pytest.approx(by_id["1.1"]["value"], rel=0.01)
-    assert by_id["1.3"]["value"] == pytest.approx(0, abs=1e-6)
+    assert 0 < by_id["1.4"]["value"] < by_id["1.1"]["value"]
+    assert by_id["1.4"]["value"] == pytest.approx(by_id["1.6"]["value"])
+    assert by_id["1.3"]["value"] + by_id["1.4"]["value"] == pytest.approx(by_id["1.1"]["value"], rel=0.01)
     assert by_id["2.2"]["value"] > 0
     assert by_id["2.4"]["value"] == pytest.approx(100)
     assert by_id["6.2"]["value"] is None
@@ -367,3 +379,141 @@ def test_block_layers_match_catalog_cache_and_input_changes(settings):
         assert values("6.7") == [1, 0, None]
     updated = prepare_city_indicators(settings)
     assert next(r for r in updated["items"] if r["number"] == "2.2")["map"]["version"] != rows["2.2"]["map"]["version"]
+
+
+def test_city_and_blocks_use_objectnat_building_counts(settings, monkeypatch):
+    from fastapi.testclient import TestClient
+    from vustbench_app.api import create_app
+    from vustbench_app.block_provision import BlockProvision
+
+    data = settings.data_dir
+    path = data / "services/school.geojson"
+    catalog = data / "bn_service_types.json"
+    school = dict(name="school", accessibility=15, demand=120, units=[dict(capacity=100)])
+    catalog.write_text(json.dumps([school]))
+    assert "school" not in BlockProvision.for_settings(settings).available
+    path.write_text("{")
+    bad = BlockProvision.for_settings(settings)
+    assert "school" in bad.errors and not bad.available
+    layer = json.loads((data / "services/fuel.geojson").read_text())
+    obj = layer["features"][0]
+    obj["id"] = "school_1"
+    obj["properties"]["capacity"] = 6
+    layer["features"].append(obj)
+    path.write_text(json.dumps(layer))
+    bp = BlockProvision.for_settings(settings)
+    assert bp.available == ["school"] and bp.layers["school"].capacity.sum() == 6
+    assert bp.prepare() == 0
+    definition, row = bp.store.selected("provision:school")
+    assert row["visible"] and row["value"] == .5
+    assert row["details"]["components"][0]["demand"] == 12
+    homes = bp.store.datasets.city.buildings
+    assert bp.building_counts("school", school, homes).demand.sum() == 12
+    assert bp.building_counts("school", dict(school, demand=50), homes) is None
+    assert bp.building_counts("school", school, homes.iloc[::-1]) is None
+    with TestClient(create_app(settings)) as transport:
+        url = "/api/indicators/provision:school/layers/"
+        assert row["map"]["layer"] == "buildings" and row["map"]["overview_layer"] == "blocks"
+        assert row["details"]["method_version"] == "objectnat-buildings-1"
+        assert bp.directory.parent.name == "objectnat-buildings-1"
+        buildings = [f["properties"] for f in transport.get(url + "buildings").json()["features"]]
+        assert sum(b["demand"] for b in buildings) == 12
+        assert sum(b["supplied_demands_within"] for b in buildings) == 6
+        for b in buildings:
+            assert b["provision_value"] == (b["supplied_demands_within"] / b["demand"] if b["demand"] else None)
+        features = transport.get(url + "blocks").json()["features"]
+        assert [x["properties"]["provision_value"] for x in features] == [.5, None]
+    # Карта и таблица должны переживать повторное чтение с диска вместе.
+    ids = [bp.blocks.index[0]]
+    compute = bp.project_calculator(ids, {}, False)
+    graph = iduedu.read_urban_graph(settings.graph_path)
+    trace = {}
+    counts, reason = compute("school", bp.buildings, bp.layers["school"], school, graph,
+                             project_ids=ids, contributions=trace)
+    assert reason is None and sum(trace.values()) == 6
+    with monkeypatch.context() as patch:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Повторное распределение готового слоя")
+        patch.setattr("vustbench_app.block_provision.provision_totals", unexpected)
+        restored = {}
+        cached, _ = compute("school", bp.buildings, bp.layers["school"], school, graph,
+                            project_ids=ids, contributions=restored)
+        assert trace == restored and cached.equals(counts)
+    settings.graph_path.write_bytes(b"other walk")
+    fresh = BlockProvision.for_settings(settings)
+    assert fresh.version != bp.version
+    assert fresh.row(definition)["value"] is None and fresh.row(definition)["visible"]
+
+
+def test_supplement_pilot_access_and_stale_snapshot(settings, monkeypatch):
+    from vustbench_app.block_provision import BlockProvision
+    from vustbench_app import land, spb_pilot
+    from vustbench_app.scenario_routes import Baseline
+    import pandas as pd
+
+    model = {"version": spb_pilot.VERSION, "land_version": "test", "targets": {},
+             "walk_sha256": land._sha(settings.graph_path), "calibration": {
+                "fire_station": {"p90": 6}, "fire_rescue_post": {"p90": 12}}}
+    monkeypatch.setattr(land, "applies_to_city", lambda _: True)
+    monkeypatch.setattr(land, "scenario_inputs", lambda *_: {"prepared": "test"})
+    monkeypatch.setattr(Baseline, "blocks", lambda *_: None)
+    root = spb_pilot.folder(settings)
+    root.mkdir(exist_ok=True, parents=True)
+    drive = spb_pilot.drive_path(settings)
+    drive.parent.mkdir()
+    drive.write_bytes(b"drive")
+    model["car_sha256"] = land._sha(drive)
+    (root / "land.parquet").touch()
+    kinds = ["orphanage"] * 15 + ["fire_station", "fire_rescue_post"]
+    frame = gpd.GeoDataFrame(dict(service_type=kinds, ref=list(map(str, range(len(kinds))))),
+                              geometry=[Point(0, 0)] * len(kinds), crs=4326)
+    frame.to_parquet(root / "services.parquet")
+    model["hashes"] = {name: land._sha(root / name) for name in ("services.parquet", "land.parquet")}
+    (root / "model.json").write_text(json.dumps(model))
+    norm = dict(name="social_facility", accessibility=60, demand=2, units=[dict(capacity=c) for c in (77,130,288)])
+    (settings.data_dir / "bn_service_types.json").write_text(json.dumps([norm]))
+    bp = BlockProvision.for_settings(settings)
+    assert bp.available == ["orphanage"]
+    assert bp.layers["orphanage"].capacity.tolist() == [130] * 15
+    assert bp.layers["orphanage"].capacity_estimated.all()
+    fire = bp.fire_access()
+    assert fire["value"] is None and len(fire["details"]["components"]) == 2
+    bp.totals = {name: pd.DataFrame(dict(demand=[100], supplied=[90])) for name in kinds}
+    assert bp.fire_access()["value"] == .9
+    rows = {r["number"]: bp.row(r) for r in bp.store.definitions() if r["number"] in {"9.6.1","9.6.2","9.8.1"}}
+    assert rows["9.6.1"]["visible"] and rows["9.6.1"]["is_estimated"]
+    assert not rows["9.6.2"]["visible"]
+    assert rows["9.8.1"]["value"] is None and "норматива" in rows["9.8.1"]["reason"]
+    (root / "land.parquet").write_bytes(b"outdated")
+    stale = BlockProvision.for_settings(settings)
+    assert not stale.available and stale.version != bp.version
+
+
+def test_typology_uses_same_city_totals_as_project():
+    from types import SimpleNamespace
+    import pandas as pd
+    from vustbench_app.criteria import city_profiles
+    from vustbench_core.risk import support_risk
+    from vustbench_core.scenario_provision import support_profiles
+
+    model = json.loads((Path(__file__).parents[2] / "config/social_support.json").read_text(encoding="utf-8-sig"))
+    model["support_limits"] = [.2, .5]
+    groups = [n["id"] for n in model["nodes"] if n["operation"] == "k_sd"]
+    keys = [n[n["operation"]] for n in model["nodes"] if n["operation"] in ("activity", "service")]
+    counts = pd.DataFrame(dict(supplied=[8, 45], demand=[10, 90]), index=["a", "b"])
+    bp = SimpleNamespace(support_inputs=dict.fromkeys(keys, counts), version="test")
+    city = city_profiles(model, bp)
+    totals = dict.fromkeys(keys, counts.sum().to_dict())
+    ratios = dict.fromkeys(keys, counts.supplied / counts.demand)
+    args = (model, groups, totals, ratios, counts.index, {})
+    classified, _ = support_profiles(*args, limits=model["support_limits"])
+    unclassified, _ = support_profiles(*args)
+    assert len(city) == len(groups) == 7
+    for row in city:
+        key = row["id"]
+        assert row["baseline"] == classified[key]["typology"]
+        assert row["baseline"]["axes"] == pytest.approx([.53] * 4)
+        assert row["baseline"]["type_id"] == "6"
+        assert unclassified[key]["typology"]["reason"]
+        assert unclassified[key]["composition"] == classified[key]["composition"]
+        assert support_risk(classified[key], unclassified[key]) == 0

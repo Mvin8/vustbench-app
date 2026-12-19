@@ -18,6 +18,16 @@ from .runs import RunStore
 from .settings import Settings
 
 
+def city_profiles(model, provision):
+    counts = provision.support_inputs
+    summary = social.summarize_support(model["nodes"], {
+        key: (frame.demand.sum(), frame.supplied.sum()) for key, frame in counts.items()})
+    return [dict(id=node["id"], name=node["name"], contour="city", method_version=provision.version,
+                 baseline=social.settlement([summary[dep["id"]]["value"] for dep in node["dependencies"]],
+                                            model, model.get("support_limits")))
+            for node in model["nodes"] if node["operation"] == "k_sd"]
+
+
 def root_summary(payload: dict) -> list[dict]:
     items = {item["id"]: item for item in payload["items"]}
     return [
@@ -65,7 +75,8 @@ class CriteriaStore:
         runs = self.runs.list()
         synthetic_runs = self.indicators.synthetic.runs.list() if self.indicators.synthetic is not None else None
         sources = {}
-        for node in nodes:
+        provision = self.indicators.block_provision
+        for node in ([] if provision else nodes):
             if node["operation"] == "service":
                 name = node["service"]
                 matches = self.indicators.provision_sources(
@@ -80,6 +91,8 @@ class CriteriaStore:
         for name, (source, run) in sorted(sources.items()):
             stat = (source.runs.directory(run["id"]) / "blocks.parquet").stat()
             stamps.append((name, run["id"], stat.st_mtime_ns, stat.st_size))
+        if provision:
+            stamps.append((provision.version, sorted(provision.totals)))
         digest = hashlib.sha256(content)
         digest.update(Path(social.__file__).read_bytes())
         digest.update(Path(territory_effects.__file__).read_bytes())
@@ -106,6 +119,10 @@ class CriteriaStore:
             population = city.buildings.population.groupby(membership).sum().reindex(city.blocks.index).fillna(0)
             inputs = {}
             service_totals = {}
+            if provision:
+                for name, counts in provision.support_inputs.items():
+                    inputs[name] = counts.supplied.div(counts.demand.where(counts.demand > 0))
+                    service_totals[name] = (counts.demand.sum(), counts.supplied.sum())
             for name, (source, run) in sources.items():
                 inputs[name] = pd.read_parquet(
                     source.runs.directory(run["id"]) / "blocks.parquet", columns=["provision_value"],
@@ -149,7 +166,7 @@ class CriteriaStore:
                 if node["operation"] == "service":
                     item["service"] = node["service"]
                     source_run = sources.get(node["service"])
-                    item["source_run_id"] = source_run[1]["id"] if source_run else None
+                    item["source_run_id"] = version if provision else source_run[1]["id"] if source_run else None
                 items.append(item)
             total_population = float(city.buildings.population.sum())
             payload = {"items": items, "roots": config["roots"], "version": version,

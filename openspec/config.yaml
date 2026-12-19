@@ -1,28 +1,12 @@
 schema: spec-driven
 
 context: |
-  Language: Russian
-  All artifacts must be written in Russian.
-  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
-
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+  Пиши материалы на русском языке. Структурные заголовки OpenSpec и SHALL/MUST оставляй на английском.
+  В openspec/README.md находится указатель действующих спецификаций VUStBench.
+  В openspec/specs/ описана реализованная версия. Активные изменения содержат предлагаемые отличия.
+  openspec/changes/archive/ хранит историю. Учитывай её только при работе с соответствующей версией.
+  Различай каталог исходной модели города и оценку готового проекта застройки.
+  Для сценариев застройки состав модулей определяет block_evaluation в config/scenario_risk.json.
+  Граф социальной поддержки задаёт config/social_support.json, каталог показателей и методы города — config/indicators.json.
+  Сохраняй различие между итогом сценария, профилем участка и значениями кварталов на карте.
+  Вычисления живут в vustbench-core, API и сохранение результатов в backend, представление во frontend.
