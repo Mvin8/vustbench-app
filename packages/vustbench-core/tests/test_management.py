@@ -194,7 +194,7 @@ def test_block_modules(monkeypatch):
     import pandas as pd
     from vustbench_core.block_risk import MODULES, evaluate_modules, validate_modules
 
-    method = json.loads((Path(__file__).parents[3] / "config/scenario_risk.json").read_text())["block_evaluation"]
+    method = json.loads(Path(__file__).with_name("spatial-effects-10.json").read_text())
     validate_modules(method)
     social, investment = method["modules"]
     assert social["id"] == "social_damage" and investment["id"] == "investment"
@@ -209,8 +209,8 @@ def test_block_modules(monkeypatch):
     monkeypatch.setitem(MODULES, social["id"], (social["version"], lambda: pd.DataFrame(
         {"social_damage": [0., 1., .2, None]})))
     scores = evaluate_modules(method).efficiency
-    assert list(scores[:3]) == [1, 0, .8] and pd.isna(scores[3])
+    assert list(scores[:3]) == [0, 1, .2] and pd.isna(scores[3])
     monkeypatch.setitem(MODULES, "test", ("v1", lambda: pd.DataFrame({"test": [.6] * 4})))
     method["modules"] = [dict(social, weight=.75), dict(social, id="test", version="v1", weight=.25)]
     result = evaluate_modules(method)
-    assert result.efficiency[2] == pytest.approx(.7) and pd.isna(result.efficiency[3])
+    assert result.efficiency[2] == pytest.approx(.3) and pd.isna(result.efficiency[3])

@@ -1,10 +1,11 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Divider, Drawer, Flex, Grid, Layout, Segmented, Space, Spin, Tabs, Typography } from 'antd';
 import { AppstoreOutlined, BarChartOutlined, DashboardOutlined, EnvironmentOutlined, LogoutOutlined, TableOutlined } from '@ant-design/icons';
+import { hasSignedEffects } from './metric';
 import CityMap from './CityMap';
 import IndicatorPanel from './IndicatorPanel';
 import ScenarioCriteriaPanel, { axisLabels, BlockCriteria, ScenarioScore, type SupportView } from './ScenarioCriteriaPanel';
-import ScenarioPanel, { BuildingComparison } from './ScenarioPanel';
+import ScenarioPanel, { BuildingComparison, useScenarioLaunch } from './ScenarioPanel';
 import TerritoryPanel from './TerritoryPanel';
 import { cityIndicators, profileInputs, provisionCascade, scenarioIndicators, scenarioMapStyle, scenarioOverlay } from './indicatorCatalog';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
@@ -31,8 +32,9 @@ export default function App() {
   const [serviceId,setServiceId]=useState<string>();
   const [serviceState,setServiceState]=useState<ServiceState>('scenario');
   const serviceLayer=activeTab==='criteria' && serviceId ? scenarioResult?.layers.find(layer=>layer.id===serviceId) : undefined;
-  const economicLayer=blockId && activeTab==='criteria' ? criterionLayer : undefined;
-  const changeLayer=!serviceLayer && !economicLayer && supportView!=='risk';
+  const efficiencyAvailable=scenarioResult?.layers.some(layer=>layer.id==='efficiency');
+  const activeCriterion=blockId && activeTab==='criteria' ? criterionLayer : undefined;
+  const changeLayer=!serviceLayer && !activeCriterion && supportView!=='risk';
   const [block,setBlock]=useState<BlockDetail>();
   const [blockError,setBlockError]=useState<string>();
   const detail=block?.block_id===blockId && block?.run_id===scenarioResult?.id ? block : undefined;
@@ -46,7 +48,6 @@ export default function App() {
     }).catch(reason=>{if(!controller.signal.aborted)setBlockError(errorMessage(reason));});
     return ()=>controller.abort();
   },[scenarioResult,blockId,retry]);
-  const [pending,setPending]=useState(false);
   const selectModel=useCallback((model:ScenarioBaseline)=>{
     setScenarioBaseline(model);
     setScenarioResult(undefined);
@@ -83,12 +84,15 @@ export default function App() {
     ? (serviceLayer?.id ?? criterionLayer ?? (blockId ? socialLayer : undefined)) : undefined;
   const activeLayer=scenarioResult?.layers.find(layer=>layer.id===activeLayerId);
   const supportLayer=!!blockId && activeTab==='criteria' && changeLayer;
+  const scoreLayer=!!blockId && activeTab==='criteria' && !changeLayer && !serviceLayer && activeCriterion!=='land_change_pct';
+  const effectLayer=scoreLayer && !!scenarioResult && hasSignedEffects(scenarioResult);
   const axis=supportLayer ? profileAxis : undefined;
   const supportGroup=detail?.groups.find(group=>group.id===groupId)?.name;
   const investmentDelta=activeTab==='criteria' && activeLayerId==='land_value';
   const mapState = serviceLayer ? serviceState : activeTab==='indicators' ? scenarioState : investmentDelta ? 'delta' : 'scenario';
-  const landBounds=economicLayer ? scenarioResult?.capitalization?.bounds : undefined;
-  const bounds=landBounds ?? scenarioResult?.scopes?.assessment?.bounds ?? scenarioResult?.scopes?.project?.bounds ?? activeLayer?.bounds ?? scenarioResult?.building_layers?.bounds;
+  const criterionBounds=activeCriterion?.startsWith('environment') ? scenarioResult?.environment?.bounds
+    : activeCriterion ? scenarioResult?.capitalization?.bounds : undefined;
+  const bounds=criterionBounds ?? scenarioResult?.scopes?.assessment?.bounds ?? scenarioResult?.scopes?.project?.bounds ?? activeLayer?.bounds ?? scenarioResult?.building_layers?.bounds;
   const resultCity=useMemo(()=>scenarioResult && bounds
     ? {...scenarioResult.city, bounds} : scenarioResult?.city,[scenarioResult,bounds]);
   const mapCity=preview ? previewCity : resultCity ?? city;
@@ -110,8 +114,10 @@ export default function App() {
     kind:'result', resultId:scenarioResult.id, buildings:scenarioResult.building_layers, blocks:scenarioResult.passport.blocks,
     blockId,
     projectBounds:scenarioResult.scopes?.project?.bounds, cityBounds:scenarioResult.scopes?.city?.bounds,
-    riskLayer:!!blockId && activeTab==='criteria' && !changeLayer && !serviceLayer && economicLayer!=='land_change_pct',
-    changeLayer:supportLayer || economicLayer==='land_change_pct',
+    riskLayer:scoreLayer && !effectLayer,
+    effectLayer,
+    changeLayer:effectLayer || supportLayer || activeCriterion==='land_change_pct',
+    environmentDetail:scenarioResult.passport.environment_source?.id==='ecology-spb-1',
     nearbyBuildings:scenarioResult.building_states?.includes('scenario'),
     service:serviceLayer && {
       providers:serviceLayer.providers,
@@ -175,13 +181,28 @@ export default function App() {
       setBlock(undefined);
       setBlockError(undefined);
       setGroupId('');
-      setCriterionLayer(next?.block_ids ? undefined : next?.layers.find(item=>item.id===criterionLayer)?.id);
+      setCriterionLayer(next?.layers.find(item=>item.id===(next.block_ids ? 'efficiency' : criterionLayer))?.id);
       if (!next) setScenarioIndicatorId(undefined);
       setScenarioResult(next);
     }
     setActiveTab(next ? 'criteria' : 'territory');
     resetScroll();
   };
+  useEffect(()=>{
+    const params=new URLSearchParams(location.search);
+    const id=params.get('scenario');
+    const layer=params.get('layer');
+    if (!id || !/^[a-f0-9]{64}$/.test(id) || !layer?.startsWith('environment:')) return;
+    const controller=new AbortController();
+    api.savedScenario(id,controller.signal).then(result=>{
+      if (controller.signal.aborted) return;
+      openScenario(result);
+      if (result.layers.some(item=>item.id===layer)) setCriterionLayer(layer);
+    }).catch(reason=>{if(!isAbort(reason))setError(errorMessage(reason));});
+    return ()=>controller.abort();
+  },[]);
+  const launch=useScenarioLaunch(scenarioBaseline,openScenario);
+  const pending=!!launch.progress;
   const panel=<div className="sidebar-content">
     <Tabs className="sidebar-tabs" activeKey={activeTab} onChange={key=>{setActiveTab(key);resetScroll();}}
       items={[
@@ -190,7 +211,13 @@ export default function App() {
         {key:'indicators',label:'Показатели',icon:<TableOutlined/>}]} />
     <div ref={scrollBody} className="sidebar-scroll" aria-label="Содержимое вкладки">
       {blockId && scenarioResult && <div className="block-chooser">
-        {activeTab==='criteria' && <ScenarioScore result={scenarioResult} detail={detail}/>}
+        {activeTab==='criteria' && <ScenarioScore result={scenarioResult} detail={detail}
+          selected={activeCriterion==='efficiency'}
+          onSelect={efficiencyAvailable ? ()=>{
+            setCriterionLayer('efficiency');
+            setServiceId(undefined);
+            if(mobile)setDrawerOpen(false);
+          } : undefined}/>}
         {blockError && <Alert type="error" title={blockError} action={<Button onClick={()=>setRetry(r=>r+1)}>Повторить</Button>} />}
         {!detail && !blockError && <Spin size="small"/>}
       </div>}
@@ -215,8 +242,7 @@ export default function App() {
       {!scenarioResult && <div hidden={activeTab!=='territory'}>
         <Space orientation="vertical" size="middle" className="full-width">
           <TerritoryPanel baseline={scenarioBaseline} onBaseline={selectModel} indicators={indicators} disabled={pending} />
-          {scenarioBaseline && <ScenarioPanel key={scenarioBaseline.id} baseline={scenarioBaseline}
-            pending={pending} onPending={setPending} onResult={openScenario} />}
+          {scenarioBaseline && <ScenarioPanel {...launch} />}
         </Space>
       </div>}
       <div hidden={activeTab!=='criteria'}>
@@ -224,8 +250,8 @@ export default function App() {
           {scenarioResult && <section ref={criteriaSection} aria-label="Критерии">
             {blockId ? detail && <BlockCriteria result={scenarioResult} detail={detail} groupId={groupId}
               selectedInput={serviceId} supportView={supportView}
-              economicLayer={economicLayer}
-              onEconomicLayer={id=>{setCriterionLayer(id);setServiceId(undefined);}}
+              activeCriterion={activeCriterion}
+              onCriterionLayer={id=>{setCriterionLayer(id);setServiceId(undefined);}}
               onGroup={id=>{setGroupId(id);setServiceId(undefined);setCriterionLayer(undefined);}}
               onSupportView={view=>{setSupportView(view);setServiceId(undefined);setCriterionLayer(undefined);}}
               onLayer={mobile ? ()=>setDrawerOpen(false) : undefined}

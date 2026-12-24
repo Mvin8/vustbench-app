@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { criterionFacts, millions, number } from '../src/format.ts';
-import { criterionValue, hasDetails, indicatorValue, indicatorBasisLabel, scorePoints, serviceBar, supportDelta } from '../src/metric.ts';
+import { criterionValue, effectValue, hasSignedEffects, hasDetails, indicatorValue, indicatorBasisLabel, scorePoints, serviceBar, supportDelta } from '../src/metric.ts';
 import { supportRows, profileInputs, changedBlocks, changedFeatures, cityIndicators, indicatorSections, hasExternalEffect, provisionCascade, scenarioMapStyle, scenarioIndicators } from '../src/indicatorCatalog.ts';
 
 test('Капитализация показана в млн ₽ с сохранением знака малых изменений',()=>{
@@ -34,10 +34,34 @@ test('Для дельт поддержки и обеспеченности ис�
   }
 });
 
+test('Шкала эффекта определяется паспортом. При округлении сохраняется знак',()=>{
+  const signed=spatial_version=>hasSignedEffects({passport:{building_evaluation:{spatial_version}}});
+  assert.equal(signed('spatial-effects-10'),true);
+  assert.equal(signed('spatial-effects-11'),true);
+  assert.equal(signed('spatial-effects-12'),true);
+  assert.equal(signed('spatial-effects-13'),true);
+  assert.equal(signed('spatial-effects-14'),true);
+  assert.equal(signed('spatial-risks-9'),false);
+  assert.equal(signed('spatial-support-8'),false);
+  assert.deepEqual([-1,-.2,-.0009,-0,.0001,.001,.4,1,null].map(effectValue),
+    ['−1','−0,2','> −0,001','0','< +0,001','+0,001','+0,4','+1','—']);
+});
+
+test('Эффективность кварталов использует обе половины шкалы без повторного вычитания', ()=>{
+  const effect=scenarioMapStyle({id:'efficiency',range:[-1,1]},'scenario');
+  assert.deepEqual(effect,scenarioMapStyle({id:'support_change',range:[-1,1]},'scenario'));
+  assert.equal(effect.layer,'blocks');
+  for(const id of ['environment','environment:noise','environment:insolation','environment:recreation']) {
+    assert.deepEqual(scenarioMapStyle({id,range:[-1,1]},'scenario'),effect);
+  }
+});
+
 test('Риск сохраняет нейтральный ноль и различимый цвет малой потери', ()=>{
   for(const id of ['social_damage','investment','risk:ksd:workers']) {
     const style=scenarioMapStyle({id,range:[0,1]},'scenario');
     const delta=scenarioMapStyle({id:'support_change',range:[-1,1]},'scenario');
+    const effect=scenarioMapStyle({id,range:[-1,1]},'scenario');
+    assert.deepEqual(effect,delta);
     assert.deepEqual(style.stops,[0,1e-12,.001,.005,.02,.1,1]);
     assert.deepEqual(style.colors,delta.colors.slice(0,style.stops.length).reverse());
   }

@@ -869,6 +869,11 @@ def test_city_project_cache_survives_restart(client, monkeypatch):
     from vustbench_app.block_provision import BlockProvision
 
     settings = client.app.state.scenarios.settings
+    config = settings.configuration("scenario_risk.json")
+    profile = json.loads(config.read_text())
+    profile["block_evaluation"] = json.loads((Path(__file__).parents[2] /
+        "packages/vustbench-core/tests/spatial-effects-10.json").read_text())
+    config.write_text(json.dumps(profile))
     data = settings.data_dir
     blocks = gpd.read_file(data / "blocks.geojson")
     buildings = gpd.GeoDataFrame({"population_balanced": [5, 10]}, geometry=blocks.representative_point())
@@ -922,6 +927,132 @@ def test_city_project_cache_survives_restart(client, monkeypatch):
     assert client.post("/api/scenario-assignments", json=request).json()["graphs"] != task["graphs"]
 
 
+@pytest.mark.parametrize("version,score", [("spatial-support-8", .83), ("spatial-risks-9", .865), ("spatial-effects-10", .135),
+                                           ("spatial-effects-11", .09)])
+def test_saved_block_results_keep_original_scores(client, version, score):
+    from vustbench_core.datasets import fingerprint
+
+    folder = client.app.state.scenarios.root / "runs" / ("a" * 64)
+    folder.mkdir(parents=True)
+    social = dict(id="social_damage", value=.17, weight=1 if version == "spatial-support-8" else .5)
+    modules = [social] if social["weight"] == 1 else [social, dict(id="investment", value=.1, weight=.5)]
+    saved = dict(schema_version="block-assessment-1", id=folder.name, criteria=modules,
+                 passport=dict(building_evaluation=dict(spatial_version=version, modules=modules)),
+                 scopes=dict(assessment=dict(row=dict(efficiency=score, social_damage=.17))))
+    if version == "spatial-effects-11":
+        modules.append(dict(id="environment", value=0))
+        for module in modules:
+            module["weight"] = 1/3
+    if version in ("spatial-effects-10", "spatial-effects-11"):
+        saved["layers"] = [dict(id="efficiency")]
+    path = folder / "result.json"
+    path.write_text(json.dumps(saved))
+    for name in ("blocks", "block-inputs", "assessment"):
+        (folder / (name + ".parquet")).write_bytes(b"fixture")
+    manifest = {f.name: fingerprint([f]) for f in folder.iterdir()}
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    url = "/api/scenarios/" + folder.name
+    assert client.get(url).json() == saved
+    path.write_text("{}")
+    assert client.get(url).status_code == 422
+
+
+def test_efficiency_layer_for_existing_result():
+    from vustbench_app.block_assessment import with_efficiency_layer
+
+    method = dict(spatial_version="spatial-effects-10", scale=[-1, 1])
+    stored = dict(passport=dict(building_evaluation=method), layers=[dict(id="investment")])
+    result = with_efficiency_layer(stored)
+    assert [layer["id"] for layer in result["layers"]] == ["investment", "efficiency"]
+    assert with_efficiency_layer(result) is result
+    assert stored["layers"] == [dict(id="investment")]
+    method["spatial_version"] = "spatial-risks-9"
+    assert with_efficiency_layer(stored) is stored
+
+
+def test_stale_effect_assignment(client, monkeypatch):
+    store = client.app.state.scenarios
+    task = generation(client)
+    profile = store.profile_definition()
+    assert task["building_evaluation"]["spatial_version"] == "spatial-effects-14"
+    profile["block_evaluation"]["spatial_version"] = "spatial-risks-9"
+    monkeypatch.setattr(store, "profile_definition", lambda: profile)
+    response = submit(client, task, load_files(client, "buildings", "services"))
+    assert response.status_code == 422 and "Устаревшая методика" in response.text
+
+
+@pytest.mark.parametrize("price,expected", [(99999, -.00001), (250000, .6)])
+def test_signed_land_export(client, monkeypatch, price, expected):
+    from vustbench_app import scenario_routes
+
+    calculate = scenario_routes.calculate_scenario
+
+    def with_land(city, selected, *args, **kwargs):
+        kwargs["land_evaluator"] = lambda *_: dict(
+            selected_ids=list(selected.index), zone_ids=list(city.blocks.index),
+            baseline=dict.fromkeys(city.blocks.index, 100000), scenario=dict.fromkeys(city.blocks.index, price))
+        return calculate(city, selected, *args, **kwargs)
+
+    monkeypatch.setattr(scenario_routes, "calculate_scenario", with_land)
+    result = submit(client, generation(client), load_files(client, "buildings", "services")).json()
+    url = "/api/scenarios/" + result["id"]
+    row = result["scopes"]["assessment"]["row"]
+    assert result["passport"]["building_evaluation"]["modules"][1]["version"] == "capitalization-effect-4"
+    assert row["land_change_pct"] == pytest.approx((price - 100000) / 1000)
+    assert row["investment"] == result["criteria"][1]["value"] == pytest.approx(expected)
+    assert row["efficiency"] == pytest.approx((row["social_damage"] + row["investment"] + row["environment"]) / 3)
+    from runpy import run_path
+    exported_result = client.get(url + "?download=true").json()
+    verify = run_path(str(Path(__file__).parents[2] / "scripts/verify_affected.py"))["verify"]
+    assert verify(exported_result) == pytest.approx(row["efficiency"])
+    table = exported_result["assessment"]
+    ecology = result["criteria"][2]
+    assert [r["unit"] for r in ecology["components"]] == ["дБ", "ч/день", "%"]
+    keys = ["environment:noise", "environment:insolation", "environment:recreation"]
+    assert [c["id"] for c in ecology["components"]] == keys
+    assert row["environment"] == pytest.approx(sum(row[key] for key in keys) / 3)
+    for part in ecology["components"]:
+        assert part["weight"] == 1/3 and part["value"] == row[part["id"]]
+        if part["id"] == "environment:recreation":
+            assert "components" not in part
+        else:
+            parts = part["components"]
+            assert [child["weight"] for child in parts] == [.7, .3]
+            assert all(child["layer_id"] == part["id"] for child in parts)
+            assert part["value"] == pytest.approx(sum(child["weight"] * child["value"] for child in parts))
+        for side in ("baseline", "scenario"):
+            assert part[side] == row[side + "." + part["id"]]
+    exported = {r[table["columns"].index("block_id")]:dict(zip(table["columns"],r)) for r in table["rows"]}
+    selected = result["scopes"]["assessment"]["selection"]
+    assert client.get(url + "/blocks/scope:assessment").json()["selection"] == selected
+    assert exported_result["scopes"]["assessment"]["selection"] == selected
+    assert set(selected["investment"]["ids"]) == set(exported)
+    assert selected["investment"]["count"] == len(exported)
+    for name in ("noise", "insolation"):
+        assert set(selected[name]["ids"]) == {i for i, r in exported.items() if abs(r["environment:" + name]) > 1e-12}
+    assert set(result["environment"]["zone_ids"]) == set(exported)
+    for key in ["environment", *keys]:
+        features = client.get(url + "/layers/blocks", params={"metric":key}).json()["features"]
+        assert len(features) == len(exported)
+        for feature in features:
+            props = feature["properties"]
+            detail = client.get(url + "/blocks/" + props["id"]).json()
+            assert props["value"] == detail[key] == pytest.approx(exported[props["id"]][key])
+    assert all(r[table["columns"].index("investment")] == pytest.approx(expected) for r in table["rows"])
+    assert [l["range"] for l in result["layers"] if l["id"] == "efficiency"] == [[-1, 1]]
+    scores = client.get(url + "/layers/blocks?metric=efficiency").json()["features"]
+    assert len(scores) == len(result["block_ids"])
+    for feature in scores:
+        props = feature["properties"]
+        detail = client.get(url + "/blocks/" + props["id"]).json()
+        assert props["value"] == detail["efficiency"] == pytest.approx((detail["risk"] + detail["investment"] + detail["environment"]) / 3)
+    assert client.get(url + "/layers/blocks?metric=efficiency&state=delta").status_code == 422
+    for feature in client.get(url + "/layers/blocks?metric=investment").json()["features"]:
+        props = feature["properties"]
+        detail = client.get(url + "/blocks/" + props["id"]).json()
+        assert props["value"] == detail["investment"] == pytest.approx(expected)
+
+
 def test_block_assessment(client, monkeypatch):
     from vustbench_core import scenario_calculation
 
@@ -938,19 +1069,31 @@ def test_block_assessment(client, monkeypatch):
     assert response.status_code == 201, response.text
     result = response.json()
     url = "/api/scenarios/" + result["id"]
-    assert [r["id"] for r in result["criteria"]] == ["social_damage", "investment"]
+    assert [r["id"] for r in result["criteria"]] == ["social_damage", "investment", "environment"]
+    assert result["passport"]["building_evaluation"] == task["building_evaluation"]
+    layers = {item["id"]: item for item in result["layers"]}
+    for item in result["criteria"]:
+        assert item["value"] == result["scopes"]["assessment"]["row"][item["id"]]
+        assert item["direction"] == "higher_is_better"
+        assert layers[item["id"]]["range"] == [-1, 1]
+    for group in task["passport"]["social_groups"]:
+        assert layers["risk:" + group]["range"] == [-1, 1]
     economic = result["criteria"][1]
     assert economic["value"] is None and economic["reason"]
     assert result["capitalization"]["bounds"] == result["scopes"]["project"]["bounds"]
     assert result["scopes"]["assessment"]["row"]["efficiency"] is None
-    for metric in ("investment", "land_change_pct"):
+    for metric in ("investment", "land_change_pct", "efficiency"):
         layer = client.get(url + "/layers/blocks", params={"metric": metric})
         assert layer.status_code == 200
         assert all(f["properties"].get("value") is None for f in layer.json()["features"])
     assert len(result["block_ids"]) == 2
     assert set(result["scopes"]) == {"project", "impact", "city", "assessment"}
-    assert set(result["scopes"]["assessment"]["ids"]) == (
-        set(task["block_ids"]) | set(result["scopes"]["impact"]["ids"]))
+    selection = result["scopes"]["assessment"]["selection"]
+    assert selection["investment"]["status"] == "missing"
+    assert selection["social_damage"]["impact"]["ids"] == result["scopes"]["impact"]["ids"]
+    assert set(result["scopes"]["assessment"]["ids"]) == set().union(
+        *(group["ids"] for group in selection["social_damage"].values()),
+        selection["noise"]["ids"], selection["insolation"]["ids"], selection["recreation"]["block_ids"])
     assert task["passport"]["provision_method"] == "objectnat-buildings-1"
     pharmacy = next(layer for layer in result["layers"] if layer["id"] == "service:pharmacy")
     neighboring = client.get(url + "/layers/buildings?metric=footprints&zoom=16").json()["features"]
@@ -1007,7 +1150,7 @@ def test_block_assessment(client, monkeypatch):
             for state in ("baseline", "scenario"):
                 assert axis[state] == pytest.approx(export[key][f"{state}:{i}"])
         for group in detail["groups"]:
-            assert group["risk"] == pytest.approx(export[key]["risk:" + group["id"]])
+            assert group["risk"] == group["delta"] == pytest.approx(export[key]["risk:" + group["id"]])
             assert group["children"][0]["children"][0]["baseline_weight"] == 1
         layers = {"support_change": detail["axes"]}
         layers.update({"change:" + g["id"]: g["children"] for g in detail["groups"]})
@@ -1038,3 +1181,135 @@ def test_project_inventory_is_local_and_preserves_external_supply(tmp_path):
     assert rows[0]["local"]["baseline"]["capacity"] == 50
     assert rows[0]["local"]["scenario"] == dict(facilities=0, capacity=0, demand=6, supplied=6)
     assert "local" not in rows[1]
+
+
+def test_scenario_progress(client, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from vustbench_app import scenario_routes
+
+    task = generation(client)
+    files = load_files(client, "buildings", "services")
+    token = "b" * 32
+    url = "/api/scenario-progress/" + token
+    data = dict(assignment_id=task["id"], assignment_version=task["version"], name="Прогресс")
+    payload = {key: (key+".json", json.dumps(content), "application/json") for key, content in files.items()}
+    stages = []
+    waiting, resume = Event(), Event()
+    calculate = scenario_routes.calculate_scenario
+
+    def observe(*args, **kwargs):
+        progress = kwargs["progress"]
+
+        def report(percent, stage, criterion=None):
+            stages.append((percent, stage, criterion))
+            progress(percent, stage, criterion)
+            if percent == 55:
+                waiting.set()
+                assert resume.wait(10)
+        return calculate(*args, **dict(kwargs, progress=report))
+
+    monkeypatch.setattr(scenario_routes, "calculate_scenario", observe)
+
+    def start(key=token):
+        return client.post("/api/scenarios", params=dict(progress_id=key), data=data, files=payload)
+
+    assert client.get(url).json() is None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(start)
+        try:
+            assert waiting.wait(10)
+            active = dict(stage="Капитализация земли", criterion="Экономический эффект")
+            assert client.get(url).json() == dict(active, percent=55)
+            assert client.get("/api/scenario-progress/" + "a"*32).json() is None
+            assert start().status_code == 409
+            queued = pool.submit(start, "c"*32)
+            for _ in range(100):
+                pending = client.get("/api/scenario-progress/" + "c"*32).json()
+                if pending and pending.get("current"):
+                    break
+            assert pending == dict(percent=4, stage="Ожидание расчёта", criterion=None, current=active)
+        finally:
+            resume.set()
+        result = future.result()
+        assert queued.result().status_code == 201
+    assert result.status_code == 201, result.text
+    assert stages == sorted(stages, key=lambda pair: pair[0])
+    assert any("Шум и инсоляция" in stage and criterion == "Экологический эффект"
+               for _, stage, criterion in stages)
+    assert any(criterion == "Социальный эффект" for _, _, criterion in stages)
+    assert client.app.state.scenarios.active_stage is None
+    assert client.get(url).json() is None
+    assert start().json()["id"] == result.json()["id"]
+    data["assignment_version"] = "invalid"
+    assert start().status_code == 422
+    assert client.get(url).json() is None
+
+
+def test_failed_parallel_field_does_not_publish_run(client, monkeypatch):
+    from contextlib import contextmanager
+    from concurrent.futures import ThreadPoolExecutor
+    from vustbench_app import scenario_routes
+    from vustbench_core import environment
+
+    @contextmanager
+    def parallel(*args):
+        with ThreadPoolExecutor(1, thread_name_prefix="scenario") as pool:
+            yield None, pool, 1
+
+    def fail(*args):
+        from threading import current_thread
+        assert current_thread().name.startswith("scenario")
+        raise ValueError("Ошибка расчёта шума")
+
+    monkeypatch.setattr(scenario_routes, "execution", parallel)
+    monkeypatch.setattr(environment, "_noise_grid", fail)
+    task = generation(client)
+    files = load_files(client, "buildings", "services")
+    token = "e" * 32
+    result = client.post("/api/scenarios", params=dict(progress_id=token),
+                         data=dict(assignment_id=task["id"], assignment_version=task["version"]),
+                         files={k: (k+".json", json.dumps(v), "application/json") for k, v in files.items()})
+    assert result.status_code == 422 and "Ошибка расчёта шума" in result.text
+    store = client.app.state.scenarios
+    assert not list((store.root / "runs").glob("*/result.json"))
+    assert store.active_stage is None and client.get("/api/scenario-progress/" + token).json() is None
+
+
+def test_new_variant_reuses_city_without_reopening_run(client, monkeypatch):
+    from vustbench_app import scenario_cache, scenario_routes
+
+    task = generation(client)
+    files = load_files(client, "buildings", "services")
+    payload = {key: (key+".json", json.dumps(content), "application/json") for key, content in files.items()}
+    stages = []
+    calculate = scenario_routes.calculate_scenario
+
+    def observe(*args, **kwargs):
+        def report(*event):
+            stages.append(event)
+        return calculate(*args, **dict(kwargs, progress=report))
+
+    def launch(name):
+        stages.clear()
+        data = dict(assignment_id=task["id"], assignment_version=task["version"], name=name)
+        response = client.post("/api/scenarios", data=data, files=payload)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    monkeypatch.setattr(scenario_routes, "calculate_scenario", observe)
+    control = launch("Контроль")
+    monkeypatch.setattr(scenario_routes, "execution", lambda settings, _: scenario_cache.execution(settings, "demo"))
+    for workers in [1, 2]:
+        monkeypatch.setattr(scenario_cache, "resources", lambda options: (workers == 2, 1))
+        actual = launch(str(workers))
+        for key in ["criteria", "scopes", "layers", "checks", "environment"]:
+            assert actual[key] == control[key]
+        assert stages and [r[0] for r in stages] == sorted(r[0] for r in stages)
+        path = client.app.state.scenarios.result_file(actual["id"]).with_name("execution.json")
+        stats = json.loads(path.read_text())
+        assert stats["workers"] == workers
+        if workers == 2:
+            assert stats["operations"]["parks_hits"] == 1
+            assert stats["operations"]["sun_hits"]
+            assert launch(str(workers))["id"] == actual["id"] and not stages

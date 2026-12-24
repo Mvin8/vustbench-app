@@ -1,5 +1,6 @@
 """Обеспеченность обоих состояний с конкуренцией за вместимость."""
 
+import hashlib
 from tempfile import TemporaryFile
 
 import numpy as np
@@ -14,9 +15,23 @@ from .social import evaluate_support, settlement
 
 
 METHOD = "objectnat-buildings-1"
+DENSE_LIMIT = 1_000_000
 
 
-def sparse_supply(matrix, demand, capacity, threshold, *, trace=None):
+def _reachable(trace, matrix, consumers, supply, threshold):
+    blocks, ids = pd.factorize(consumers.block_id)
+    for col, key in enumerate(supply.index):
+        if isinstance(matrix, pd.DataFrame):
+            rows = np.flatnonzero(matrix.iloc[:, col].to_numpy() <= threshold)
+        else:
+            start, end = matrix.indptr[col:col + 2]
+            rows = matrix.indices[start:end][matrix.data[start:end] <= threshold]
+        for pos in np.unique(blocks[rows]):
+            if pos >= 0:
+                trace["reachable"].setdefault(ids[pos], set()).add(key)
+
+
+def sparse_supply(matrix, demand, capacity, threshold, *, trace=None, consume=False):
     """ObjectNat 3.1 allocation, without its additional city-sized flow and distance tables."""
     from objectnat._rust import provision_allocate
 
@@ -30,9 +45,16 @@ def sparse_supply(matrix, demand, capacity, threshold, *, trace=None):
         backing.truncate(indices.nbytes + count * 8)
         costs = np.memmap(backing, dtype=np.float64, mode="r+", offset=indices.nbytes, shape=(count,))
         indices[0] = matrix.indices
+        if consume:
+            # Освобождаем исходные массивы CSC до запуска ObjectNat. Для проверки
+            # порога используем те же отображённые в память данные, что и для Rust.
+            matrix.indices = indices[0]
+            matrix.indptr = matrix.indptr.astype(np.int64)
         for col, (start, end) in enumerate(zip(matrix.indptr, matrix.indptr[1:])):
             indices[1, start:end] = col
         costs[:] = matrix.data
+        if consume:
+            matrix.data = costs
         indices.flush()
         costs.flush()
         rows, cols, units = provision_allocate(indices[0], indices[1], costs, demand, capacity,
@@ -45,7 +67,7 @@ def sparse_supply(matrix, demand, capacity, threshold, *, trace=None):
     return np.bincount(rows[within], weights=units[within], minlength=len(demand)).astype(np.int64)
 
 
-def provision_totals(buildings, services, norm, graph, *, project_ids=(), contributions=None):
+def provision_totals(buildings, services, norm, graph, *, project_ids=(), contributions=None, park_trace=None, routes=None):
     """Распределение выполняется по всему входному контексту до отбора кварталов."""
     try:
         validate_norms(norm)
@@ -60,15 +82,18 @@ def provision_totals(buildings, services, norm, graph, *, project_ids=(), contri
     demand = allocate_demand(buildings.population, norm["demand"] * scale)
     if scale != 1 and services is not None:
         services = services.assign(capacity=services.capacity * scale)
-    counts, reason = _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale)
+    if park_trace is not None and services is not None:
+        park_trace.update(capacity=services.capacity / scale, used=pd.Series(0., index=services.index),
+                          reachable={}, assignments={})
+    counts, reason = _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale, park_trace, routes)
     if counts is not None and scale != 1:
         counts = counts / scale
     return counts, reason
 
 
-def _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale):
+def _allocate(buildings, services, norm, graph, demand, project_ids, contributions, scale, park_trace, routes):
     totals = pd.DataFrame({"demand": demand, "supplied": 0}, index=buildings.index)
-    if not demand.any():
+    if not demand.any() and park_trace is None:
         return totals, None
     if services is None:
         return None, "Нет полного состава сервисов."
@@ -80,19 +105,53 @@ def _allocate(buildings, services, norm, graph, demand, project_ids, contributio
     consumers = buildings.loc[demand > 0].assign(demand=demand)
     threshold = float(norm["accessibility"])
 
+    routing = dict(routes=routes) if routes else {}
+    if park_trace is not None:
+        others = buildings.loc[(demand == 0) & (buildings.population > 0)]
+        if len(others):
+            nearby = sparse_travel_times(graph, others, supply, cutoff=threshold, **routing)
+            _reachable(park_trace, nearby, others, supply, threshold)
+    if consumers.empty:
+        return totals, None
+
     def record(rows, cols, units):
+        if park_trace is not None:
+            if "flows" in park_trace:
+                park_trace["flows"] = (buildings.index.get_indexer(consumers.index.take(rows)),
+                                       services.index.get_indexer(supply.index.take(cols)), units)
+            park_trace["used"].loc[supply.index] = np.bincount(cols, weights=units, minlength=len(supply)) / scale
+            for site, home, count in zip(supply.index.take(cols), consumers.index.take(rows), units):
+                park_trace["assignments"].setdefault(site, {})[home] = count / scale
+        if contributions is None:
+            return
         # Только фактически назначенные ObjectNat места в пределах норматива.
         selected = consumers.block_id.isin(project_ids).to_numpy()[rows]
         used = np.bincount(cols[selected], weights=units[selected], minlength=len(supply))
         contributions.update(zip(supply.index[used > 0], (used[used > 0] / scale).tolist()))
 
-    if len(consumers) * len(supply) > 1_000_000:
-        matrix = sparse_travel_times(graph, consumers, supply, cutoff=3 * threshold)
+    tracing = contributions is not None or park_trace is not None
+    if len(consumers) * len(supply) > DENSE_LIMIT:
+        callback = park_trace.get("routes") if park_trace is not None else None
+        matrix = sparse_travel_times(graph, consumers, supply, cutoff=3 * threshold,
+                                     **routing, **({"progress": callback} if callback else {}))
+        if callback:
+            callback(1.)
+        if park_trace is not None:
+            _reachable(park_trace, matrix, consumers, supply, threshold)
         totals.loc[consumers.index, "supplied"] = sparse_supply(
             matrix, consumers.demand.to_numpy(dtype=np.int64), supply.capacity.to_numpy(dtype=np.int64), threshold,
-            trace=record if contributions is not None else None)
+            trace=record if tracing else None, consume=bool(routes))
         return totals, None
-    matrix = distance_matrix(graph, consumers, supply, cutoff=3 * threshold)
+    if routes:
+        times = sparse_travel_times(graph, consumers, supply, cutoff=3 * threshold, **routing).tocoo()
+        values = np.full(times.shape, np.inf, dtype=np.float32)
+        values[times.row, times.col] = times.data
+        matrix = pd.DataFrame(values, index=consumers.index, columns=supply.index,
+                              dtype=pd.SparseDtype("float32", np.inf))
+    else:
+        matrix = distance_matrix(graph, consumers, supply, cutoff=3 * threshold)
+    if park_trace is not None:
+        _reachable(park_trace, matrix, consumers, supply, threshold)
     allocation = objectnat.get_service_provision(
         buildings=consumers,
         services=supply,
@@ -102,13 +161,61 @@ def _allocate(buildings, services, norm, graph, demand, project_ids, contributio
         services_capacity_column="capacity",
         seed=0,
     )
-    if contributions is not None:
+    if tracing:
         flow = allocation.flow.sparse.to_coo()
         costs = allocation.distance_matrix.to_numpy()[flow.row, flow.col]
         within = costs <= threshold
         record(flow.row[within], flow.col[within], flow.data[within])
     totals["supplied"] = allocation.demand_rows["supplied_demands_within"].reindex(totals.index, fill_value=0)
     return totals, None
+
+
+def _park_provision(buildings, services, norm, graph, *, routes, project_ids, contributions, park_trace):
+    """Сохраняем городское распределение. Вклад объектам участка выбираем заново."""
+    cache, signature, baseline = routes
+    if graph is None or not baseline:
+        return provision_totals(buildings, services, norm, graph, routes=routes, project_ids=project_ids,
+                                contributions=contributions, park_trace=park_trace)
+
+    def fingerprint(frame):
+        return hashlib.sha256(pd.util.hash_pandas_object(frame).to_numpy().tobytes()).hexdigest()
+
+    key = ["parks", signature, fingerprint(buildings[["block_id", "population", "geometry"]]),
+           fingerprint(services[["capacity", "geometry"]])]
+    fields = ("demand", "supplied", "used", "capacity", "homes", "sites", "units", "blocks", "nearby")
+    saved = cache.read(key, fields)
+    blocks = pd.Index(buildings.block_id.dropna().unique())
+    scale = norm.get("demand_scale", 1)
+    if saved is not None:
+        totals = pd.DataFrame({k: saved[k] for k in ("demand", "supplied")}, index=buildings.index)
+        for k in ("capacity", "used"):
+            park_trace[k] = pd.Series(saved[k], index=services.index)
+        reachable, assignments = {}, {}
+        for block, site in zip(blocks.take(saved["blocks"]), services.index.take(saved["nearby"])):
+            reachable.setdefault(block, set()).add(site)
+        homes, sites, units = saved["homes"], saved["sites"], saved["units"]
+        for home, site, amount in zip(buildings.index.take(homes), services.index.take(sites), units):
+            assignments.setdefault(site, {})[home] = amount / scale
+        park_trace.update(reachable=reachable, assignments=assignments)
+        selected = buildings.block_id.isin(project_ids).to_numpy()[homes]
+        used = np.bincount(sites[selected], weights=units[selected], minlength=len(services))
+        contributions.update(zip(services.index[used > 0], (used[used > 0] / scale).tolist()))
+        return totals, None
+
+    if park_trace.get("routes"):
+        park_trace["routes"](0.)
+    empty = np.empty(0, dtype=np.int64)
+    park_trace["flows"] = (empty, empty, empty)
+    totals, reason = provision_totals(buildings, services, norm, graph, routes=routes, project_ids=project_ids,
+                                      contributions=contributions, park_trace=park_trace)
+    homes, sites, units = park_trace.pop("flows")
+    if totals is not None:
+        nearby = [(block, site) for block, sites in park_trace["reachable"].items() for site in sites]
+        cache.write(key, demand=totals.demand, supplied=totals.supplied, used=park_trace["used"],
+                    capacity=park_trace["capacity"], homes=homes, sites=sites, units=units,
+                    blocks=blocks.get_indexer([p[0] for p in nearby]),
+                    nearby=services.index.get_indexer([p[1] for p in nearby]))
+    return totals, reason
 
 
 def provision_values(counts):
@@ -119,12 +226,14 @@ def provision_values(counts):
 
 def service_provision(buildings, services, norms, graph, contour_ids, block_ids, *, missing_reason=None,
                       cached_totals=None, service_errors=None, block_inputs=None, building_inputs=None, calculator=None,
-                      project_ids=(), providers=None):
+                      project_ids=(), providers=None, park_kind=None, park_trace=None, progress=None, cache=None, baseline=False):
     """Reuse building-level counts only before selecting the assessment contour."""
     territory, blocks, reasons = {}, {}, {}
     member = buildings.block_id
     selected_rows = member.isin(contour_ids) if contour_ids is not None else None
-    for kind, norm in norms.items():
+    for pos, (kind, norm) in enumerate(norms.items()):
+        if progress:
+            progress(pos, kind, norm)
         reason = (service_errors or {}).get(kind) or missing_reason
         layer = services.get(kind)
         if reason or layer is None:
@@ -132,9 +241,14 @@ def service_provision(buildings, services, norms, graph, contour_ids, block_ids,
             continue
         contributions = {}
         trace = dict(project_ids=project_ids, contributions=contributions) if providers is not None else {}
+        if kind == park_kind and park_trace is not None:
+            trace["park_trace"] = park_trace
         totals = cached_totals(kind, norm, buildings) if not trace and cached_totals and graph is not None else None
-        if totals is None:
-            totals, reason = (calculator(kind, buildings, layer, norm, graph, **trace) if calculator else
+        if cache is not None and "park_trace" in trace:
+            totals, reason = _park_provision(buildings, layer, norm, graph,
+                                             routes=(cache, [kind, norm, DENSE_LIMIT], baseline), **trace)
+        elif totals is None:
+            totals, reason = (calculator(kind, buildings, layer, norm, graph, **trace) if calculator and "park_trace" not in trace else
                               provision_totals(buildings, layer, norm, graph, **trace))
         if totals is None:
             reasons[kind] = reason

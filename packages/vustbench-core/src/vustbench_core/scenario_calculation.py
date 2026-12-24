@@ -289,7 +289,14 @@ def _building_layers(before, after, building_inputs, impact_index):
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
                        baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
                        cached_totals=None, baseline_calculator=None, project_calculator=None, service_errors=None, zoning=None, pilot_land=None,
-                       connectivity_evaluator=None):
+                       connectivity_evaluator=None, environment_inputs=None, progress=None, cache=None, pool=None, threads=2):
+    names = {m["id"]: m["name"] for m in (profile.get("building") or {}).get("modules", [])}
+
+    def report(percent, stage, module=None):
+        if progress:
+            progress(percent, stage, names.get(module))
+
+    report(12, "Сопоставление исходной и проектной застройки")
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -345,6 +352,13 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
     local_totals = {}
     housing_threshold = None
     modular = pilot and pilot.get("modules")
+    investment = next((m for m in modular or [] if m["id"] == "investment"), None)
+    ecology = next((m for m in modular or [] if m["id"] == "environment"), None)
+    park_traces = []
+    if ecology:
+        park_kind = profile["partial_checks"]["parks"]
+        if environment_inputs is None or park_kind not in needed_norms:
+            raise ValueError("Для экологии нужны здания, дороги и норматив парков.")
     if pilot and not modular:
         from .city_estimates import housing
         try:
@@ -373,6 +387,10 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
             return building_inputs["baseline"].get(kind)
         return None
 
+    land_job = None
+    if pool and land_evaluator and investment:
+        land_job = pool.submit(land_evaluator, after, aggregates, scenario_graphs.get("walk"))
+
     for buildings, layers, graphs, _, _ in states:
         is_project = buildings is after
         aggregates_only = is_project and not detailed
@@ -383,6 +401,28 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         if modular:
             sources = providers.setdefault("scenario" if is_project else "baseline", {})
             trace = dict(project_ids=selected.index, providers=sources)
+        park_data = {}
+        state = "После проекта" if is_project else "До проекта"
+        start = 33 if is_project else 13
+
+        def service_progress(pos, kind, norm):
+            # В каждой фазе 5 пунктов отводим сервисам и 15 маршрутам и распределению парков.
+            done = int(5 * pos / len(needed_norms))
+            if ecology and kind == park_kind:
+                def routes(fraction):
+                    if fraction is None:
+                        fraction = 0
+                        stage = "Проверка исходных маршрутов до парков"
+                    else:
+                        stage = "Маршруты до парков" if fraction < 1 else "Распределение посетителей парков"
+                    report(start + done + int(12 * fraction), f"{state} · {stage}", "environment")
+                park_data["routes"] = routes
+                routes(None if cache is not None and not is_project else 0)
+            else:
+                extra = 15 if "assignments" in park_data else 0
+                label = norm.get("name_ru") or kind
+                report(start + done + extra, f"{state} · {label}", "social_damage")
+
         if quarterly:
             service_totals, service_blocks, reasons = block_provision.scenario_counts(
                 buildings, layers, needed_norms, graphs.get("walk"), blocks, contour_index,
@@ -390,13 +430,22 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                 service_errors=service_errors, block_inputs=counts_by_kind, missing_reason=missing, **trace,
             )
         else:
-            cache = (reuse_unchanged if same_demand else None) if is_project else cached_totals
+            existing_counts = (reuse_unchanged if same_demand else None) if is_project else cached_totals
             service_totals, service_blocks, reasons = service_provision(
                 buildings, layers, needed_norms, graphs.get("walk"), scope, contour_index,
-                cached_totals=cache, service_errors=service_errors, block_inputs=counts_by_kind,
+                cached_totals=existing_counts, service_errors=service_errors, block_inputs=counts_by_kind,
                 building_inputs=detail, missing_reason=missing,
+                park_kind=park_kind if ecology else None, park_trace=park_data if ecology else None,
+                progress=service_progress if progress else None, cache=cache, baseline=not is_project,
                 calculator=project_calculator if is_project else baseline_calculator, **trace,
             )
+        if ecology:
+            park_data.pop("routes", None)
+            if park_kind in reasons or not park_data:
+                raise ValueError("Не удалось рассчитать загрузку парков. " + reasons.get(park_kind, "Нет назначений."))
+            park_data["locations"] = membership(layers[park_kind], blocks)
+            park_traces.append(park_data)
+            report(start + 20, f"{state} · Доступность сервисов", "social_damage")
         if counts_by_kind and profile.get("generation"):
             for kind, counts in counts_by_kind.items():
                 layer = layers[kind]
@@ -416,9 +465,10 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         provisions.append((service_totals, service_blocks, reasons, counts_by_kind))
 
     if modular:
-        from .block_risk import block_comparison
+        from .block_risk import AFFECTED_METHODS, block_comparison
         from .risk import _capitalization, _legal
 
+        report(54, "Проверка застройки")
         legal_states, activities, estimates = [], [], []
         for buildings, layers, _, raw, _ in states:
             revised = buildings is after
@@ -451,17 +501,40 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                             gsi=_scalar(v.footprint_area / v.site_area)) for k, v in measures.iterrows()]
             legal_states.append(RiskState(buildings=_legal_rows(local, contour_index), block_metrics=metrics))
         _, checks, status = _legal(profile["groups"]["legal"]["inputs"]["rule"], passport, *legal_states, True)
+        if land_job is None or not land_job.done():
+            report(55, "Капитализация земли", "investment")
         capitalization = None
-        if any(module["id"] == "investment" for module in modular):
-            capitalization = (land_evaluator(after, aggregates, scenario_graphs.get("walk")) if land_evaluator else
+        tolerance = pilot["effect_tolerance"] if pilot["spatial_version"] in AFFECTED_METHODS else None
+        selection = {} if tolerance is not None else None
+        if investment:
+            capitalization = (land_job.result() if land_job else
+                              land_evaluator(after, aggregates, scenario_graphs.get("walk")) if land_evaluator else
                               dict(selected_ids=list(selected.index), zone_ids=list(selected.index),
                                    reason="Для этой территории нет модели стоимости земли."))
-            _, components, _ = _capitalization(profile["spb_investment"]["inputs"], capitalization)
+            _, components, _ = _capitalization(profile["spb_investment"]["inputs"], capitalization,
+                                               signed=True, tolerance=tolerance, version=investment["version"])
             capitalization["components"] = components
+        environment = None
+        if ecology:
+            from .environment import compare, obstacles
+            report(57, "Подготовка зданий и источников шума", "environment")
+            homes, roads = environment_inputs
+            params = ecology["parameters"]
+            if homes is None and is_synthetic:
+                homes = obstacles(before, roads.crs, params)
+            additions = obstacles(project, roads.crs, params)
+            revised = pd.concat([homes.drop(removed, errors="ignore"), additions])
+            changed_buildings = pd.concat([homes.loc[homes.index.intersection(removed)], additions])
+            environment = compare(blocks, selected.index, capitalization["zone_ids"], [homes, revised],
+                                  roads, park_traces, params, cache=cache, pool=pool, threads=threads,
+                                  selection=selection, tolerance=tolerance, changed_buildings=changed_buildings,
+                                  area_weights=ecology.get("area_weights"), park_scope=ecology.get("park_scope"),
+                                  progress=lambda percent, stage: report(percent, stage, "environment"))
+        report(94, "Поддержка образа жизни и итоговая эффективность", "social_damage")
         comparison, sources, facts, scopes = block_comparison(
             support_model, pilot, support_ids, blocks.index, provisions, activities, selected.index,
             before.groupby("block_id").population.sum(), scenario_population=after.groupby("block_id").population.sum(),
-            capitalization=capitalization)
+            capitalization=capitalization, environment=environment, cache=cache, selection=selection)
         return dict(comparison=comparison, scopes=scopes, capitalization=capitalization,
                     providers=providers, activities=sources, estimates=estimates, checks=checks, status=status,
                     block_inputs=facts, building_provision=_building_layers(before, after, building_inputs, blocks.index),

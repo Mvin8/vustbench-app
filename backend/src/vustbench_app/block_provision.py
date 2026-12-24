@@ -166,7 +166,7 @@ class BlockProvision:
         self._save(kind, data, folder)
         return data.reindex(population.index)
 
-    def project_calculator(self, block_ids, input_hashes, keep_services, recovery=None):
+    def project_calculator(self, block_ids, input_hashes, keep_services, recovery=None, *, cache=None):
         """Reuse matching service inputs for either state of the benchmark."""
         if self.method == METHOD:
             return self.allocate
@@ -185,11 +185,13 @@ class BlockProvision:
             key = f"{kind}.providers" if trace else kind
             path = folder / self._filename(key)
             if path.is_file():
-                counts = pd.read_parquet(path)
+                counts = pd.read_parquet(path, use_threads=False)
                 if counts.index.equals(buildings.index) and (not trace or "providers" in counts.attrs):
                     if trace:
                         contributions.update(counts.attrs.pop("providers"))
                     return counts, None
+            if cache is not None:
+                trace["routes"] = (cache, [kind, norm], not input_hashes)
             counts, reason = provision_totals(buildings, layer, norm, graph, **trace)
             if counts is not None:
                 if trace:

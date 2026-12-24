@@ -11,6 +11,7 @@ from vustbench_core.risk import RiskState, evaluate_risks, spb_profile, validate
 def profile():
     path = Path(__file__).resolve().parents[3] / "config" / "scenario_risk.json"
     profile = json.loads(path.read_text(encoding="utf-8"))
+    profile["block_evaluation"] = json.loads(Path(__file__).with_name("spatial-effects-10.json").read_text())
     profile["disabled"] = []  # Проверка целей в обычном сценарии.
     return profile
 
@@ -480,7 +481,47 @@ def test_local_support_summary(profile):
     assert social["areas"]["neighbors"]["support_summary"]["mean_delta"] == pytest.approx(.3)
 
 
-def test_paired_block_risks(profile):
+def test_effect_method_validation(profile, monkeypatch):
+    import pandas as pd
+    from vustbench_core.block_risk import MODULES, evaluate_modules, validate_modules
+
+    method = profile["block_evaluation"]
+    social, investment = method["modules"]
+    validate_modules(method)
+    for change in (dict(scale=[0, 1]), dict(spatial_version="spatial-risks-9"),
+                   dict(direction="higher_is_worse")):
+        with pytest.raises(ValueError):
+            validate_modules(dict(method, **change))
+    for change in (dict(version="support-loss-3"), dict(direction="higher_is_worse"),
+                   dict(weight=float("nan")), dict(weight=.4)):
+        with pytest.raises(ValueError):
+            validate_modules(dict(method, modules=[dict(social, **change), investment]))
+    for value in (-1.01, 1.01):
+        monkeypatch.setitem(MODULES, social["id"], (social["version"], lambda: pd.DataFrame(
+            {"social_damage": [value]})))
+        with pytest.raises(ValueError, match="вне диапазона"):
+            evaluate_modules(dict(method, modules=[dict(social, weight=1)]))
+
+
+def test_signed_efficiency_boundaries_and_incomparable_activity(profile):
+    import pandas as pd
+    from vustbench_core.block_risk import evaluate_modules
+
+    before = pd.DataFrame({"g": [1., 0., .5, .5, .5, .5]})
+    after = pd.DataFrame({"g": [0., 1., .3, .3, .5, .5]})
+    nodes = {"g": {"dependencies": [{"id": "jobs"}] * 4}, "jobs": {"activity": "jobs"}}
+    before["jobs"], after["jobs"] = before.g**.5, after.g**.5
+    land = {"baseline": dict.fromkeys(before.index, 100), "scenario": dict(enumerate([0, 200, 140, 120, 100]))}
+    args = (profile["block_evaluation"], before, after, ["g"], nodes)
+    scores = evaluate_modules(*args, set(), land=land)
+    assert list(scores.efficiency[:5]) == pytest.approx([-1, 1, .1, 0, 0])
+    assert pd.isna(scores.efficiency[5])
+    changed = evaluate_modules(*args, {"jobs"}, land=land)
+    assert changed["risk:g"].isna().all() and changed.efficiency.isna().all()
+    assert changed.investment[0] == -1
+
+
+def test_paired_block_effects(profile):
     import pandas as pd
     from vustbench_core.block_risk import evaluate_modules
 
@@ -502,14 +543,14 @@ def test_paired_block_risks(profile):
     table = evaluate_modules(profile["block_evaluation"], before, after, groups, nodes, set(),
                              land={"baseline": {0: 100, 1: 100, 2: 100, 3: 100},
                                    "scenario": {0: 80, 1: 120, 2: 100, 3: 0}})
-    assert list(table.investment) == pytest.approx([.2, 0, 0, 1])
+    assert list(table.investment) == pytest.approx([-.2, .2, 0, -1])
     assert list(table.land_change_pct) == pytest.approx([-20, 20, 0, -100])
     assert table.known.tolist() == [7, 5, 7, 0]
-    assert list(table.social_damage[:3]) == pytest.approx([.05, .04, 0])
+    assert list(table.social_damage[:3]) == pytest.approx([-.05, 0, 0])
     assert pd.isna(table.efficiency[3]) and pd.isna(table["risk:c"][1])
     assert table["scenario:0"][1] == pytest.approx(.8)
-    assert table["risk:b"][1] == 0
-    assert list(table.efficiency[:3]) == pytest.approx([.875, .98, 1])
+    assert table["risk:b"][1] == pytest.approx(.2)
+    assert list(table.efficiency[:3]) == pytest.approx([-.125, .1, 0])
     assert table["scenario:support"][1] == pytest.approx(.9)
     assert pd.isna(table["scenario:support"][3])
 
@@ -537,45 +578,49 @@ def test_spatial_support_uses_totals_and_excludes_project_from_impact(profile):
         {"id": "g", "operation": "k_sd", "dependencies": [{"id": "s"}] * 4}
     ]}
 
-    def calculate(after, new_population=10, before=(0, 4, 0), neighbor_population=40):
+    def calculate(after, new_population=10, before=(0, 4, 0), neighbor_population=40, cache=None):
         provisions = [(None, None, None, {"s": pd.DataFrame(
             {"demand": [1, 4, 5], "supplied": supplied}, index=index)}) for supplied in (before, after)]
         return block_comparison(model, profile["block_evaluation"], ["g"], index, provisions,
                                 [{}, {}], ["home"], pd.Series([10, neighbor_population, 50], index=index),
-                                scenario_population=pd.Series([new_population, 40, 50], index=index))[-1]
+                                scenario_population=pd.Series([new_population, 40, 50], index=index), cache=cache)[-1]
 
+    from unittest.mock import Mock
+    cache = Mock()
     scopes = calculate([1, 2, 0])
+    assert calculate([1, 2, 0], cache=cache) == scopes
+    cache.count.assert_called_once_with("social_blocks", 2)
     assert scopes["impact"]["ids"] == ["neighbor"]
     combined = scopes["assessment"]
     assert combined["ids"] == ["home", "neighbor"]
     assert combined["row"]["baseline:support"] == pytest.approx((4 / 5)**2)
     assert combined["row"]["scenario:support"] == pytest.approx((3 / 5)**2)
-    # Рост на участке не компенсирует потерю 0,75 за его пределами.
-    assert combined["row"]["risk:g"] == pytest.approx(.225)
-    assert combined["row"]["social_damage"] == pytest.approx(.225)
-    assert combined["row"]["efficiency"] == pytest.approx(.775)
+    # Улучшение на участке частично компенсирует снижение у соседей.
+    assert combined["row"]["risk:g"] == pytest.approx(.475)
+    assert combined["row"]["social_damage"] == pytest.approx(.475)
+    assert combined["row"]["efficiency"] == pytest.approx(.475)
     assert combined["group_distributions"]["g"]["stable"]["blocks"] == 0
     grown = calculate([1, 2, 0], new_population=10000)["assessment"]
-    assert grown["row"]["social_damage"] == pytest.approx(.225)
+    assert grown["row"]["social_damage"] == pytest.approx(.475)
     assert grown["distribution"]["gain"]["residents"] == 10000
     assert calculate([0, 4, 0])["assessment"]["ids"] == ["home"]
-    assert scopes["impact"]["row"]["social_damage"] == pytest.approx(.75)
-    assert scopes["project"]["row"]["social_damage"] == 0
+    assert scopes["impact"]["row"]["social_damage"] == pytest.approx(-.75)
+    assert scopes["project"]["row"]["social_damage"] == 1
     assert scopes["project"]["row"]["support_change"] == 1
-    assert scopes["city"]["row"]["social_damage"] == pytest.approx(.75 * 40 / 100)
+    assert scopes["city"]["row"]["social_damage"] == pytest.approx((10 - .75 * 40) / 100)
     assert scopes["city"]["distribution"]["loss"] == dict(blocks=1, residents=40)
     empty = calculate([1, 4, 0])["impact"]
     assert empty["ids"] == [] and empty["row"]["efficiency"] is None
     direct = calculate([0, 4, 0], before=[1, 4, 0])
-    assert direct["assessment"]["row"]["social_damage"] == pytest.approx(.7)
-    assert direct["assessment"]["row"]["efficiency"] == pytest.approx(.3)
+    assert direct["assessment"]["row"]["social_damage"] == pytest.approx(-.7)
+    assert direct["assessment"]["row"]["efficiency"] == pytest.approx(-.7)
     missing = calculate([0, 2, 0], before=[1, 4, 0], neighbor_population=0)
     assert missing["assessment"]["row"]["efficiency"] is None
     both = calculate([0, 2, 5], before=[1, 4, 0])
-    assert both["impact"]["row"]["social_damage"] == pytest.approx(.75 * 40 / 90)
-    assert both["assessment"]["row"]["social_damage"] == pytest.approx(.8)
+    assert both["impact"]["row"]["social_damage"] == pytest.approx((50 - .75 * 40) / 90)
+    assert both["assessment"]["row"]["social_damage"] == pytest.approx(-.7 + .3 * 20 / 90)
     profile["block_evaluation"]["modules"][0]["area_weights"] = {"project": .4, "impact": .6}
-    assert calculate([1, 2, 0])["assessment"]["row"]["social_damage"] == pytest.approx(.45)
+    assert calculate([1, 2, 0])["assessment"]["row"]["social_damage"] == pytest.approx(-.05)
 
 
 def test_city_does_not_compare_different_territories(profile):
@@ -612,4 +657,5 @@ def test_city_counts_group_harm_even_when_average_support_rises(profile):
     city = scopes["city"]
     assert city["distribution"]["gain"]["blocks"] == city["loss_any_group"] == 1
     assert city["group_distributions"]["group_a"]["loss"]["blocks"] == 1
-    assert city["row"]["social_damage"] == pytest.approx(.125)
+    assert city["row"]["social_damage"] == pytest.approx(.375)
+    assert city["row"]["support_change"] == pytest.approx(.1875)

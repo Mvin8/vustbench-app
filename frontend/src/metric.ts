@@ -1,6 +1,7 @@
-import type { Indicator, ProfileInput, RiskComponent, ServiceState } from './api';
+import type { Indicator, ProfileInput, RiskComponent, ScenarioResult, ServiceState } from './api';
 
 export const pilotLabel = 'Пилотная оценка';
+export const efficiencyTitle = 'Эффективность процесса управления развитием территорий';
 
 export function indicatorBasisLabel(indicator: Indicator) {
   const {origin} = indicator.details ?? {};
@@ -19,6 +20,18 @@ export function criterionValue(value: number, precision = 3) {
   if (value !== 0 && Math.abs(value) < 0.0005) return value > 0 ? '< 0,001' : '> −0,001';
   const digits = Math.min(3, value !== 0 && Math.abs(value)<10 ** -precision ? 3 : precision);
   return new Intl.NumberFormat('ru-RU', {maximumFractionDigits:digits}).format(value);
+}
+
+export function hasSignedEffects(result:ScenarioResult) {
+  const version=result.passport.building_evaluation?.spatial_version;
+  return ['spatial-effects-10','spatial-effects-11','spatial-effects-12','spatial-effects-13','spatial-effects-14'].includes(version ?? '');
+}
+
+export function effectValue(value:number|null) {
+  if(value==null || !Number.isFinite(value))return '—';
+  if(value===0)return '0';
+  if(Math.abs(value)<.001)return value>0 ? '< +0,001' : '> −0,001';
+  return (value>0 ? '+' : '−')+new Intl.NumberFormat('ru-RU',{maximumFractionDigits:3}).format(Math.abs(value));
 }
 
 export function supportDelta(value:number) {

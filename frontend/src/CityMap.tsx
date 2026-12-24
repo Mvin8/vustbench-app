@@ -6,9 +6,11 @@ import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { GeoJSONSource, Map as LibreMap } from 'maplibre-gl';
 import { api, errorMessage, isAbort, scenarioStates } from './api';
 import type { City, Indicator, LayerData, LayerName, ProfileInput, ScenarioMap, ServiceState } from './api';
+import EnvironmentMap from './EnvironmentMap';
+import { projectCenter } from './environmentBounds';
 import { number } from './format';
 import { changedBlocks, changedFeatures, changeScale, comparisonPrecision } from './indicatorCatalog';
-import { criterionValue, metricTitle, pilotLabel, serviceBar, supportDelta } from './metric';
+import { criterionValue, effectValue, efficiencyTitle, metricTitle, pilotLabel, serviceBar, supportDelta } from './metric';
 
 maplibregl.setWorkerUrl(mapWorkerUrl);
 const empty: LayerData = { type: 'FeatureCollection', features: [] };
@@ -65,15 +67,15 @@ function serviceOption(input:ProfileInput|undefined,state:ServiceState) {
   </Flex>};
 }
 
-function ChangeLegend({stops,colors}:{stops:number[];colors:string[]}) {
+function ChangeLegend({stops,colors,signed}:{stops:number[];colors:string[];signed?:boolean}) {
   const zero = stops.indexOf(0);
   const ticks = stops.slice(zero + 1);
   const bar = (palette:string[]) => <div style={{height:8,borderRadius:4,opacity:changeOpacity,
     background:'linear-gradient(to right,'+palette.join(',')+')'}}/>;
   return <div style={{display:'grid',gridTemplateColumns:'auto 1fr',alignItems:'center',gap:'4px 10px'}}>
-    <span>{zero ? 'Снижение' : 'Риск'}</span>
+    <span>{signed ? '− Снижение' : zero ? 'Снижение' : 'Риск'}</span>
     {bar(zero ? colors.slice(0,zero).reverse() : colors.slice(1))}
-    {zero > 0 && <><span>Рост</span>{bar(colors.slice(zero+1))}</>}
+    {zero > 0 && <><span>{signed ? '+ Рост' : 'Рост'}</span>{bar(colors.slice(zero+1))}</>}
     <span/>
     <Flex justify="space-between" style={{fontSize:12}}>
       {ticks.map(value=><span key={value}>{value<0.001?'0':value===1?'1':criterionValue(value)}</span>)}
@@ -91,14 +93,21 @@ export default function CityMap({ city, indicator, scenario }: Props) {
   const [truncated, setTruncated] = useState(false);
   const [selection, setSelection] = useState<Selection>();
   const [retry, setRetry] = useState(0);
+  const [closeUp,setCloseUp] = useState(false);
+  const [surfaceView,setSurfaceView] = useState<'auto'|'blocks'|'detail'>('auto');
+  const projectBounds=scenario?.kind==='result' ? scenario.projectBounds : undefined;
   const [level, setLevel] = useState<'blocks' | 'buildings'>('blocks');
   useEffect(() => {
     if (!readyMap) return;
-    const updateLevel = () => setLevel(readyMap.getZoom() >= buildingZoom ? 'buildings' : 'blocks');
+    const updateLevel = () => {
+      setLevel(readyMap.getZoom() >= buildingZoom ? 'buildings' : 'blocks');
+      setCloseUp(readyMap.getZoom() >= 15.5 && !!projectBounds &&
+        readyMap.getBounds().contains(projectCenter(projectBounds)));
+    };
     updateLevel();
-    readyMap.on('zoomend',updateLevel);
-    return () => {readyMap.off('zoomend',updateLevel);};
-  }, [readyMap]);
+    readyMap.on('moveend',updateLevel);
+    return () => {readyMap.off('moveend',updateLevel);};
+  }, [readyMap,projectBounds]);
   const dual = indicator?.map?.provision_levels;
   const showHomes = dual && level === 'buildings';
   const resultId = scenario?.kind === 'result' ? scenario.resultId : undefined;
@@ -115,6 +124,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
   const cascade = !showHomes && scenario?.kind==='result' && scenario.cascade && blockValues
     ? changedBlocks(overlay ?? projectBlocks, blockValues) : undefined;
   const showChanges = !!cascade;
+  const effectLayer = scenario?.kind==='result' && scenario.effectLayer;
   const riskLayer = scenario?.kind==='result' && scenario.riskLayer;
   const changeLayer = scenario?.kind==='result' && scenario.changeLayer;
   const axis = scenario?.kind==='result' ? scenario.axis : undefined;
@@ -125,14 +135,23 @@ export default function CityMap({ city, indicator, scenario }: Props) {
   const providerPeak=Math.max(0,...Object.values(sources ?? {}).map(layer=>
     layer.features.reduce((peak,f)=>Math.max(peak,Number(f.properties.supplied)||0),0)));
   const projectSite = (blockId==='scope:assessment' || blockId==='scope:project') && (changeLayer || riskLayer);
-  const buildings = scenario?.kind === 'result' && !dual && (projectSite || (!blockId && scenarioState!=='baseline')) ? scenario.buildings : undefined;
+  const physical = scenario?.kind==='result' && scenario.environmentDetail && projectSite
+    ? indicator?.id==='environment:noise' ? 'noise' : indicator?.id==='environment:insolation' ? 'insolation' : undefined
+    : undefined;
+  const detailed = !!physical && (surfaceView==='detail' || (surfaceView==='auto' && closeUp));
+  const buildings = !detailed && scenario?.kind === 'result' && !dual && (projectSite || (!blockId && scenarioState!=='baseline')) ? scenario.buildings : undefined;
   const changesOnly = !!blockId && !showHomes && !!(changeLayer || riskLayer || scenarioState==='delta');
-  const projectBounds=scenario?.kind==='result' ? scenario.projectBounds : undefined;
   const cityBounds=scenario?.kind==='result' ? scenario.cityBounds : undefined;
   const focus=(bounds:City['bounds'])=>{
     if(!readyMap)return;
     setSelection(undefined);
     fitCity(readyMap,{...city,bounds},maxFitZoom,400);
+  };
+
+  const focusSurface=(zoom:number, duration=350)=>{
+    if (!readyMap || !projectBounds) return;
+    setSelection(undefined);
+    readyMap.easeTo({center:projectCenter(projectBounds),zoom,duration,bearing:0,pitch:0});
   };
 
   useEffect(()=>{
@@ -154,7 +173,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
 
   useEffect(()=>{
     setSelection(undefined);
-  },[blockId,indicator?.id,axis,scenarioState,showHomes]);
+  },[blockId,indicator?.id,axis,scenarioState,showHomes,detailed]);
 
 
   useEffect(() => {
@@ -229,9 +248,14 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     if (readyMap && mapRef.current === readyMap) {
       // The scenario panel changes width in the same render as the map bounds.
       readyMap.resize();
-      fitCity(readyMap, city, maxFitZoom);
+      if (physical && projectBounds) {
+        focusSurface(Math.max(buildingZoom,readyMap.getZoom()),0);
+      } else {
+        setSurfaceView('auto');
+        fitCity(readyMap, city, maxFitZoom);
+      }
     }
-  }, [readyMap, city, maxFitZoom]);
+  }, [readyMap, city, maxFitZoom, !!physical, projectBounds]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -252,7 +276,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     map.setPaintProperty('blocks-fill', 'fill-outline-color', showChanges ? 'transparent'
       : changeLayer ? ['interpolate',['linear'],['zoom'],10,'rgba(255,255,255,0)',14,'#ffffff'] : '#ffffff');
     const buildingColor = buildings ? '#0958d9' : color;
-    map.setLayoutProperty('blocks-fill', 'visibility', showHomes ? 'none' : 'visible');
+    map.setLayoutProperty('blocks-fill', 'visibility', showHomes || detailed ? 'none' : 'visible');
     map.setLayoutProperty('project-mask', 'visibility', projectSite || serviceMode ? 'visible' : 'none');
     map.setLayoutProperty('project-outline', 'visibility', projectBlocks ? 'visible' : 'none');
     map.setPaintProperty('blocks-fill', 'fill-opacity', showChanges || view?.stops ? changeOpacity
@@ -271,7 +295,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
       if (dual || buildings) map.setLayerZoomRange(layer, 0, 24);
       else map.setLayerZoomRange(layer, source === overview ? 0 : detailZoom, source === primary ? 24 : detailZoom);
     }
-  }, [readyMap, viewKey, scenario?.kind, buildings, projectSite, blockId, blockValues, projectBlocks, showChanges, showHomes, changeLayer, serviceMode,providerPeak]);
+  }, [readyMap, viewKey, scenario?.kind, buildings, projectSite, blockId, blockValues, projectBlocks, showChanges, showHomes, changeLayer, serviceMode,providerPeak,detailed]);
 
   useEffect(() => {
     if (!readyMap || !buildings) return;
@@ -290,6 +314,12 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     if (!buildings) {
       setData(map,'buildings',empty);
       setData(map,'services',providers ?? empty);
+    }
+    if (detailed) {
+      setLoading(false);
+      setError(undefined);
+      setTruncated(false);
+      return;
     }
     if (projectBlocks && scenarioState && !blockId) {
       const scope = blockValues && overlay ? overlay : projectBlocks;
@@ -356,9 +386,9 @@ export default function CityMap({ city, indicator, scenario }: Props) {
     };
     map.on('moveend', schedule); schedule();
     return () => {clearTimeout(timer); controller?.abort(); ++requestId; map.off('moveend', schedule);};
-  }, [readyMap, indicator?.id, indicator?.run_id, axis, viewKey, retry, baselineId, blockValues, scenarioState, buildings, projectBlocks, overlay, resultId, level, showHomes, changesOnly, serviceMode, providers]);
+  }, [readyMap, indicator?.id, indicator?.run_id, axis, viewKey, retry, baselineId, blockValues, scenarioState, buildings, projectBlocks, overlay, resultId, level, showHomes, changesOnly, serviceMode, providers, detailed]);
 
-  const showNeighbors = projectSite && scenario?.kind==='result' && scenario.nearbyBuildings;
+  const showNeighbors = !detailed && projectSite && scenario?.kind==='result' && scenario.nearbyBuildings;
   useEffect(()=>{
     if (!readyMap) return;
     setData(readyMap,'neighbors',empty);
@@ -401,10 +431,25 @@ export default function CityMap({ city, indicator, scenario }: Props) {
   const comparison = cascade && selection?.kind==='blocks' ? blockValues?.[String(properties?.id)] : undefined;
   return <div className="city-map">
     <div ref={container} className="map-canvas" role="region" aria-label={baselineId ? 'Карта кварталов' : 'Карта показателей территории'} />
-    {projectBounds && cityBounds && <Space.Compact className="map-zoom-actions">
-      <Button icon={<EnvironmentOutlined/>} onClick={()=>focus(projectBounds)}>Проект</Button>
-      <Button icon={<GlobalOutlined/>} onClick={()=>focus(cityBounds)}>Город</Button>
-    </Space.Compact>}
+    {projectBounds && cityBounds && <Flex vertical align="start" gap="small" className="map-zoom-actions">
+      <Space.Compact>
+        <Button icon={<EnvironmentOutlined/>} onClick={()=>physical ? focusSurface(16) : focus(projectBounds)}>Проект</Button>
+        <Button icon={<GlobalOutlined/>} onClick={()=>{
+          if (physical && surfaceView==='detail') {
+            readyMap?.setMaxBounds(null);
+            setSurfaceView('blocks');
+          }
+          focus(cityBounds);
+        }}>Город</Button>
+      </Space.Compact>
+      {physical && <Segmented<typeof surfaceView> aria-label="Вид экологической карты"
+        value={surfaceView} onChange={next=>{
+          if (next==='detail' && readyMap) focusSurface(Math.max(16,readyMap.getZoom()),0);
+          setSurfaceView(next);
+        }} options={[
+          {value:'auto',label:'Авто'}, {value:'blocks',label:'Кварталы'}, {value:'detail',label:'Детально'},
+        ]}/>}
+    </Flex>}
     <div className={projectBounds ? 'map-bottom-left' : 'map-top-left'} hidden={!!projectBounds && !!selection}>
       {service && indicator && <Card size="small" title={indicator.name}
         extra={<Button type="text" size="small" icon={<CloseOutlined />} aria-label="Закрыть слой сервиса"
@@ -418,9 +463,11 @@ export default function CityMap({ city, indicator, scenario }: Props) {
             : <Typography.Text type="secondary">Нет данных об объектах</Typography.Text>}
         </Flex>
       </Card>}
-      {!service && indicator && view && <Card size="small">
+      {detailed && readyMap && resultId && physical && projectBounds && <EnvironmentMap key={resultId+physical}
+        map={readyMap} resultId={resultId} metric={physical} project={projectBounds} manual={surfaceView==='detail'}/>}
+      {!detailed && !service && indicator && view && <Card size="small">
         <Space orientation="vertical" size="small">
-          <Typography.Text strong>{metricTitle(indicator)}{changeLayer && indicator.unit==='%' && ', %'}</Typography.Text>
+          <Typography.Text strong>{metricTitle(indicator)}{effectLayer ? ', '+indicator.unit : changeLayer && indicator.unit==='%' && ', %'}</Typography.Text>
           {levelSwitch}
           {cascade && <Space wrap>
             <Badge color={growthColor} text={'Рост · '+cascade.growth} />
@@ -430,7 +477,7 @@ export default function CityMap({ city, indicator, scenario }: Props) {
           {scenarioState && !cascade && !riskLayer && !changeLayer && <Typography.Text type="secondary">{scenarioStates.find(item => item.value === scenarioState)?.label}</Typography.Text>}
           {!changeLayer && !riskLayer && indicator.is_pilot && <Tag color="gold">{pilotLabel}</Tag>}
           {cascade ? <ChangeLegend {...changeScale}/> : view.stops &&
-            <ChangeLegend stops={view.stops} colors={view.colors}/>}
+            <ChangeLegend stops={view.stops} colors={view.colors} signed={effectLayer}/>}
           {changeLayer && <Flex vertical gap={4}>
             <Space wrap>
               <Badge color="#0958d9" text="Проект"/>
@@ -479,9 +526,10 @@ export default function CityMap({ city, indicator, scenario }: Props) {
                 return <MapDetail key={value} label={label}
                   value={(value==='delta' && raw!=null && raw>0 ? '+' : '')+metric(raw,{...indicator,precision})} />;
               })}
-            </> : <Statistic title={metricTitle(indicator).replace(/\s*\(\d+ из \d+ кварталов\)$/, '')}
+            </> : <Statistic title={indicator.id === 'efficiency' ? efficiencyTitle
+              : metricTitle(indicator).replace(/\s*\(\d+ из \d+ кварталов\)$/, '')}
               value={changeLayer && typeof properties.value==='number'
-                ? supportDelta(properties.value) + (indicator.unit==='%' ? ' %' : '')
+                ? effectLayer ? effectValue(properties.value) : supportDelta(properties.value) + (indicator.unit==='%' ? ' %' : '')
                 : metric(properties[view.field], indicator)} />}
           </Flex>}
         {showHomes && selection.kind === 'buildings' && <MapDetail label="Здание" value={String(properties.id)} />}

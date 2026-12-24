@@ -40,13 +40,14 @@ def building(geom, identifier, **kwargs):
     return feature(wgs(geom), identifier, **(fields | kwargs))
 
 
-@pytest.mark.parametrize("old,new,loss", [
-    ([100, 100], [100, 100], 0), ([100, 100], [70, 110], .1),
-    ([100, 300], [70, 350], 0), ([100, 300], [70, None], None), ([0, 0], [1, 1], None),
+@pytest.mark.parametrize("old,new,effect", [
+    ([100, 100], [100, 100], 0), ([100, 100], [70, 110], -.1),
+    ([100, 300], [70, 350], .05), ([100, 900], [250, 900], .15),
+    ([100, 100], [250, 250], 1), ([100, 100], [0, 0], -1), ([100, 300], [70, None], None), ([0, 0], [1, 1], None),
 ])
-def test_unchanged_project_uses_same_block_allocation_on_both_sides(blocks, old, new, loss):
+def test_unchanged_project_uses_same_block_allocation_on_both_sides(blocks, old, new, effect):
     profile = json.loads((Path(__file__).parents[3] / "config/scenario_risk.json").read_text())
-    profile.update(building=profile["block_evaluation"], generation=True)
+    profile.update(building=json.loads(Path(__file__).with_name("spatial-effects-10.json").read_text()), generation=True)
     passport = dict(provision_method="blocksnet-proportional-2", social_groups=["group"])
     model = dict(nodes=[dict(id="school", operation="service", service="school"),
                         dict(id="group", operation="k_sd", dependencies=[dict(id="school")] * 4)])
@@ -75,16 +76,19 @@ def test_unchanged_project_uses_same_block_allocation_on_both_sides(blocks, old,
     area = result["scopes"]["assessment"]
     assert area["ids"] == ["a"]
     total, project, neighbors = result["capitalization"]["components"]
-    assert total["value"] == area["row"]["investment"] == loss
+    assert total["value"] == area["row"]["investment"] == effect
     assert total["baseline"] == sum(old)
-    if loss is None:
+    if effect is None:
         assert total["reason"] and area["row"]["efficiency"] is None
     else:
-        assert area["row"]["efficiency"] == pytest.approx(1 - loss / 2)
+        assert area["row"]["efficiency"] == pytest.approx(effect / 2)
+        assert total["raw_value"] == pytest.approx((sum(new) - sum(old)) / sum(old))
         assert area["row"]["land_change_pct"] == pytest.approx((sum(new) - sum(old)) / sum(old) * 100)
     if old[0]:
         assert project["value"] == result["comparison"].at["a", "investment"]
         assert project["delta"] == new[0] - old[0]
+        if new[0] == 250:
+            assert project["value"] == 1 and project["change_pct"] == 150
     assert not result["building_provision"]
 
 

@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "workers": 2,
+  "cpu": 4,
+  "memory_mib": 8192
+}

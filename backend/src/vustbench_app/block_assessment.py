@@ -5,7 +5,26 @@ import geopandas as gpd
 import pandas as pd
 import pyarrow.parquet as pq
 
-from vustbench_core.block_risk import block_detail
+from vustbench_core.block_risk import SIGNED_METHODS, block_detail
+
+
+ENVIRONMENT = {
+    "environment:noise": ("Шумовое воздействие", "дБ"),
+    "environment:insolation": ("Инсоляция", "ч/день"),
+    "environment:recreation": ("Рекреационная нагрузка", "%"),
+}
+
+
+def with_efficiency_layer(result):
+    """Ранее сохранённые запуски версии 10 уже содержат балл в assessment.parquet."""
+    method = result.get("passport", {}).get("building_evaluation", {})
+    if method.get("spatial_version") in SIGNED_METHODS:
+        layers = result["layers"]
+        if not any(item["id"] == "efficiency" for item in layers):
+            layer = dict(id="efficiency", name="Эффективность по кварталам", unit="б.р.",
+                         range=method["scale"], precision=3)
+            return dict(result, layers=[*layers, layer])
+    return result
 
 
 def describe(output, evaluation, models, blocks):
@@ -31,12 +50,11 @@ def describe(output, evaluation, models, blocks):
     layers = output["layers"]
     change_title = "Изменение поддержки желаемого образа жизни"
     for key, title in [("support_change", change_title),
-                       *(("change:" + g, change_title + " · " + names[g]) for g in groups)]:
-        layers.append(dict(id=key, name=title, unit="б.р.", range=[-1, 1], precision=3,
+                       *(("change:" + g, change_title + " · " + names[g]) for g in groups),
+                       *((m["id"], m["name"]) for m in method["modules"]),
+                       *(("risk:" + g, "Социальный эффект · " + names[g]) for g in groups)]:
+        layers.append(dict(id=key, name=title, unit="б.р.", range=method["scale"], precision=3,
                            colors=["#a8071a", "#ff7875", "#f0f0f0", "#73d13d", "#237804"]))
-    for row in [*method["modules"], *[dict(id="risk:" + g, name="Риск · " + names[g]) for g in groups]]:
-        layers.append(dict(id=row["id"], name=row["name"], unit="б.р.", range=[0, 1],
-                           precision=4, colors=["#e6f4ff", "#ffba69", "#cf1322"]))
     for item in inputs:
         kind = item["service"]
         if not item["layer_id"]:
@@ -59,13 +77,29 @@ def describe(output, evaluation, models, blocks):
                              for side, estimated in zip(("baseline", "scenario"), evaluation["estimates"])}
     totals = scopes["assessment"]["row"]
     criteria = [dict(module, value=totals[module["id"]], layer_id=module["id"]) for module in method["modules"]]
+    ecology = next((row for row in criteria if row["id"] == "environment"), None)
+    if ecology:
+        zone = frame.index[frame.environment.notna()]
+        output["environment"] = dict(zone_ids=list(zone), bounds=list(blocks.loc[zone, "geometry"].total_bounds))
+        ecology["components"] = []
+        for key, (title, unit) in ENVIRONMENT.items():
+            kind = key.split(":")[1]
+            layers.append(dict(id=key, name=title, unit="б.р.", range=method["scale"], precision=3))
+            ecology["components"].append(dict(id=key, layer_id=key, name=title, unit=unit,
+                weight=ecology["component_weights"][kind], value=totals[key],
+                baseline=totals["baseline." + key], scenario=totals["scenario." + key]))
+            areas = scopes["assessment"].get("selection", {}).get(kind, {}).get("areas")
+            if areas:
+                ecology["components"][-1]["components"] = [
+                    dict(id=key + ":" + area, name=name, layer_id=key, unit=unit, **areas[area])
+                    for area, name in (("project", "Проект"), ("neighbors", "Контекст"))]
     land = evaluation.get("capitalization")
     if land:
         output["capitalization"] = {key: value for key, value in land.items()
                                     if key not in ("baseline", "scenario", "area", "components")}
         output["capitalization"]["bounds"] = list(blocks.loc[land["zone_ids"], "geometry"].total_bounds)
         group = next(row for row in criteria if row["id"] == "investment")
-        total = land["components"][0]
+        total = scopes["assessment"].get("selection", {}).get("investment", land["components"][0])
         group.update(components=land["components"], reason=total["reason"], status=total["status"],
                      source=models["risk"]["spb_investment"]["source"], is_estimated=True)
         layers.append(dict(id="land_change_pct", name="Изменение капитализации", unit="%",
@@ -131,7 +165,13 @@ def details(path, result, block_id, group=None):
         if block_id == "scope:impact" and group is not None:
             detail["changes"] = impact_changes(path, result, group)
             detail["change_group"] = group
-        if not scope["count"]:
+        selection = scope.get("selection")
+        if selection:
+            detail["selection"] = selection
+            if detail["risk"] is None:
+                detail["reason"] = next((p["reason"] for p in selection["social_damage"].values()
+                                         if p.get("reason")), "Нет сопоставимых профилей групп.")
+        elif not scope["count"]:
             detail["reason"] = "За пределами проекта нет кварталов с изменением сопоставимых показателей."
         elif not detail["known"]:
             detail["reason"] = "Нет сопоставимых профилей групп."
@@ -168,7 +208,7 @@ def axis_changes(path, result, metric, axis):
 
 
 def layer(path, result, metric, state, axis=None):
-    if not any(item["id"] == metric for item in result["layers"]):
+    if not any(item["id"] == metric for item in with_efficiency_layer(result)["layers"]):
         raise FileNotFoundError(metric)
     blocks = gpd.read_parquet(path.with_name("blocks.parquet"))
     if axis is not None:
@@ -185,7 +225,7 @@ def layer(path, result, metric, state, axis=None):
             values = pd.read_parquet(path.with_name("assessment.parquet"), columns=[column])[column]
     else:
         if state != "scenario":
-            raise ValueError("Риск относится к сравнению состояний.")
+            raise ValueError("Оценка относится к сравнению состояний.")
         values = pd.read_parquet(path.with_name("assessment.parquet"), columns=[metric])[metric]
     return blocks.assign(value=blocks.id.map(values))
 

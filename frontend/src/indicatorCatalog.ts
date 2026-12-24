@@ -117,7 +117,8 @@ const riskScale = {stops:[0,...magnitude], colors:[neutral,...loss]};
 export function scenarioMapStyle(layer: ScenarioResult['layers'][number], state: ScenarioState): NonNullable<Indicator['map']> {
   const detail = state === 'delta' ? !!layer.building_delta : !!layer.building_services?.[state]?.length;
   const supportChange = layer.id==='support_change' || layer.id.startsWith('change:');
-  const ratioChange = supportChange || (state==='delta' && (layer.id.startsWith('service:') || layer.id.startsWith('provision:')));
+  const ratioChange = supportChange || layer.id==='efficiency' || layer.id==='environment'
+    || layer.id.startsWith('environment:') || (state==='delta' && (layer.id.startsWith('service:') || layer.id.startsWith('provision:')));
   const risk = state === 'scenario' && (layer.id==='social_damage' || layer.id==='investment' || layer.id.startsWith('risk:'));
   const landChange = state === 'scenario' && layer.id==='land_change_pct';
   const span = Math.max(layer.range[1] - layer.range[0], 0.001);
@@ -127,7 +128,7 @@ export function scenarioMapStyle(layer: ScenarioResult['layers'][number], state:
     provision_levels: detail,
     range: min < max ? [min, max] : [min, min + 1],
     ...(landChange ? {...changeScale, stops:changeScale.stops.map(value=>value*100)}
-      : ratioChange ? changeScale : risk ? riskScale : {
+      : ratioChange || (risk && min<0) ? changeScale : risk ? riskScale : {
       colors:state === 'delta' ? ['#2166ac', '#f7f7f7', '#b2182b'] : layer.colors ?? ['#e6f4ff', '#69b1ff', '#003eb3'],
     }),
   };

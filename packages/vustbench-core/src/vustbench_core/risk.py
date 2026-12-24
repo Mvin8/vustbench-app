@@ -10,6 +10,7 @@ from .territory_effects import territory_effects
 
 
 SPB_VERSION = "spb-capitalization-2"
+SYMMETRIC_LAND_VERSION = "capitalization-effect-4"
 SUPPORT_SUMMARY_VERSION = 1
 PROJECT_VERSION = "project-2"
 PROJECT_CRITERIA = ("land_take", "damage", "social", "changes", "investment")
@@ -744,7 +745,9 @@ def _investment(inputs, passport, baseline, scenario):
     return _summary(rows, "Нет финансового паспорта."), rows, {}
 
 
-def _capitalization(inputs, data):
+def _capitalization(inputs, data, *, signed=False, tolerance=None, version=None):
+    symmetric = signed and version == SYMMETRIC_LAND_VERSION
+
     def prices(state):
         numbers = {i: _number(value) for i, value in data.get(state, {}).items()}
         return {i: value for i, value in numbers.items() if value is not None and value >= 0}
@@ -761,25 +764,46 @@ def _capitalization(inputs, data):
     selected = set(data.get("selected_ids", ()))
     zone = selected.union(data.get("zone_ids", ()), data.get("baseline", {}), data.get("scenario", {}))
     rows = []
-    for key, ids in (("total", zone), ("project", selected), ("neighbors", zone - selected)):
+    for key, area in (("total", zone), ("project", selected), ("neighbors", zone - selected)):
+        paired = area.intersection(baseline, scenario)
+        ids = area
+        extra = {}
+        if tolerance is not None:
+            ids = {i for i in paired if not isclose(baseline[i], scenario[i], rel_tol=tolerance)}
+            extra = dict(ids=sorted(ids), count=len(ids))
         before, after = total_for(baseline, ids), total_for(scenario, ids)
-        paired = ids.intersection(baseline, scenario)
-        known_before, known_after = total_for(baseline, paired), total_for(scenario, paired)
-        reason = None
-        if not selected or not ids:
+        comparable = paired if tolerance is None else ids
+        known_before, known_after = total_for(baseline, comparable), total_for(scenario, comparable)
+        reason = change = None
+        if tolerance is not None and (data.get("reason") or paired != area):
+            reason = data.get("reason") or "Нет сопоставимого прогноза по всем кварталам."
+            before = after = None
+        elif tolerance is not None and selected and not ids:
+            change = 0.
+        elif not selected or not area:
             reason = data.get("reason") or ("Нет соседних кварталов." if selected else "Нет выбранных кварталов.")
         elif before is None or after is None:
             reason = data.get("reason") or "Нет сопоставимого прогноза по всем кварталам."
         elif before == 0:
             reason = "Исходная стоимость земли равна нулю."
-        raw = _number((before - after) / before) if reason is None else None
+        else:
+            change = _number((after - before) / before)
+        raw = change if signed or change is None else -change
+        denominator = before
+        if symmetric and before and after is not None:
+            denominator = max(before, after)
+            raw = (after - before) / denominator
         rows.append(_component(
             key, inputs[key], before, after, raw=raw, original_raw=0 if before else None, reason=reason,
-            change_pct=_number(100 * (after - before) / before) if raw is not None else None,
-            normalization={"type": "Доля потери исходной стоимости земли", "denominator": before},
-            coverage={"comparable": len(paired), "total": len(ids), "share": len(paired) / len(ids) if ids else None},
+            change_pct=_number(100 * change) if change is not None and ids else None,
+            normalization={"type": ("Изменение относительно большей стоимости земли" if symmetric else
+                                    "Изменение стоимости земли" if signed else "Доля потери исходной стоимости земли"),
+                           "denominator": denominator},
+            coverage={"comparable": len(paired), "total": len(area), "share": len(paired) / len(area) if area else None}, **extra,
             comparable={"baseline": known_before, "scenario": known_after, "delta": _delta(known_before, known_after)},
         ))
+        if signed and raw is not None:
+            rows[-1]["value"] = max(-1.0, min(1.0, raw))
     total = rows[0]
     return (total["value"], total["baseline_value"], total["reason"]), rows, {
         "is_estimated": total["value"] is not None}

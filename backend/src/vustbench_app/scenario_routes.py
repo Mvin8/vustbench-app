@@ -1,5 +1,6 @@
 """Паспорта заданий, отдельные файлы сценариев и неизменяемые результаты."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 import hashlib
@@ -22,6 +23,7 @@ from shapely.geometry import mapping
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 import vustbench_core
+from vustbench_core.block_risk import ENVIRONMENT_METHODS
 from vustbench_core.building_inputs import BLOCK_STATISTICS_VERSION
 from vustbench_core.catalog import read_catalog
 from vustbench_core.datasets import fingerprint, load_city, read_geometry
@@ -35,13 +37,14 @@ from vustbench_core.scenario_calculation import calculate_scenario, validate_ass
 from vustbench_core.scenario_network import NETWORK_VERSION
 from vustbench_core.scenario_provision import METHOD as PROVISION_METHOD, provision_values
 
-from . import scenario_demo, land, spb_pilot, block_assessment
+from . import scenario_demo, land, spb_pilot, block_assessment, ecology
 from .city_estimates import scenario_connectivity
 from .datasets import DatasetStore
 from .indicators import IndicatorStore, provision_services
 from .scenario_baseline import cached_provision, load_baseline_services
 from .runs import RunStore
 from .settings import Settings
+from .scenario_cache import execution
 from .workspaces import MAX_UPLOAD_BYTES, Workspaces, _json, _save
 
 ROLES = ("buildings", "aggregates", "services", "roads", "assessment", "zones")
@@ -407,13 +410,15 @@ def _project_runtime():
             "packages": {k: version(k) for k in ("numpy", "pandas", "pyarrow", "pyproj", "scipy")}}
 
 
-def _city_project_inputs(base, test_profile):
+def _city_project_inputs(base, test_profile, method):
     settings = base.settings
     inputs = base.inputs()
     files = {name: settings.configuration(name) for name in
              ("indicators.json", "scenario_risk.json", "social_support.json", "land_value.json")}
     if test_profile:
         files["park_preservation.json"] = settings.configuration("park_preservation.json")
+    if method.get("spatial_version") in ENVIRONMENT_METHODS:
+        inputs["project:environment"] = ecology.snapshot(settings.data_dir)["sha256"]
     prepared = inputs.get("land:prepared")
     if prepared:
         folder = settings.artifacts_dir / "land" / prepared
@@ -447,6 +452,17 @@ class ScenarioStore:
         self.workspaces = workspaces
         self.root = settings.artifacts_dir / "scenarios"
         self.lock = RLock()
+        self.assignment_lock = RLock()
+        self.progress = {}
+        self.active_stage = None
+
+    @contextmanager
+    def calculation_slot(self):
+        with self.lock:
+            try:
+                yield
+            finally:
+                self.active_stage = None
 
     def baseline(self, identifier):
         if identifier in {"demo", "city"}:
@@ -488,18 +504,20 @@ class ScenarioStore:
     def create_assignment(self, baseline_id, block_ids, generation=False, test_profile=None, management_version=None):
         base = self.baseline(baseline_id)
         if generation:
-            management_version = management_version or self.profile_definition()["block_evaluation"]["version"]
+            method = self.profile_definition()["block_evaluation"]
+            management_version = management_version or method["version"]
         if not generation or baseline_id != "city":
             return self._prepare_assignment(base, base.inputs(), block_ids, generation, test_profile, management_version)
-        signatures = _city_project_inputs(base, test_profile)
+        signatures = _city_project_inputs(base, test_profile, method)
         block_ids = sorted(block_ids)
         key = _hash([baseline_id, block_ids, test_profile, management_version, signatures])
         index = self.root / "assignment-index" / f"{key}.json"
-        with self.lock:
+        with self.assignment_lock:
             try:
                 identifier = _json(index)["id"]
                 cached = self.read_assignment(identifier)
                 if (cached["id"] == cached["version"] == identifier and cached["baseline_id"] == baseline_id
+                        and cached.get("building_evaluation") == method
                         and cached["input_hashes"] == signatures and cached["block_ids"] == block_ids
                         and cached["passport"].get("test_profile") == test_profile and cached.get("generation")
                         and (management_version is None or cached["management_version"] == management_version)
@@ -508,7 +526,7 @@ class ScenarioStore:
             except (FileNotFoundError, KeyError, TypeError, ValueError):
                 pass
             assignment = self._prepare_assignment(base, signatures, block_ids, generation, test_profile, management_version)
-            if _city_project_inputs(base, test_profile) != signatures:
+            if _city_project_inputs(base, test_profile, method) != signatures:
                 raise ValueError("Исходные данные изменились при подготовке задания. Сформируйте новый паспорт.")
             index.parent.mkdir(parents=True, exist_ok=True)
             _save(index, {"id": assignment["id"]})
@@ -607,6 +625,10 @@ class ScenarioStore:
                 rules = _json(source / "land_use_rules.json")
             inputs["management_version"] = method["version"]
             inputs["building_evaluation"] = method
+            if "project:environment" in signatures:
+                inputs["environment_source"] = ecology.snapshot(source)
+            elif base.synthetic and method.get("spatial_version") in ENVIRONMENT_METHODS:
+                inputs["environment_source"] = dict(id="demo", source_noise_db=75, geometric_mean_freq_hz=1000)
             inputs["graphs"] = {m: signatures.get(f"graph:{m}", signatures.get("synthetic"))
                                 for m in method["modes"]}
             if "spb_pilot" in passport:
@@ -635,6 +657,11 @@ class ScenarioStore:
                     links["active"] = len(links["criteria"])
                     inputs["indicator_catalog"].extend(links["criteria"]["investment"])
                 active = {r["service"] for r in links["inputs"]}
+                if any(module["id"] == "environment" for module in method["modules"]):
+                    active.add(profile["partial_checks"]["parks"])
+                    links["criteria"]["environment"] = list(block_assessment.ENVIRONMENT)
+                    links["active"] = len(links["criteria"])
+                    inputs["indicator_catalog"].extend(links["criteria"]["environment"])
                 passport["service_types"] = sorted(active.intersection(kinds))
                 models["risk"]["lineage"]["version"] = "block-links-2"
             elif generation:
@@ -647,7 +674,7 @@ class ScenarioStore:
         revision = _hash({"assignment": inputs, "models": models})
         folder = self.root / "assignments" / revision
         assignment = {**inputs, "id": revision, "version": revision}
-        with self.lock:
+        with self.assignment_lock:
             folder.mkdir(parents=True, exist_ok=True)
             if (generation and baseline_id == "city") or not (folder / "passport.json").is_file():
                 _save(folder / "models.json", models)
@@ -664,7 +691,12 @@ class ScenarioStore:
             raise ValueError("Повреждены данные расчёта кварталов.")
         return path
 
-    def calculate(self, assignment_id, assignment_version, name, uploaded, keep_services=False):
+    def calculate(self, assignment_id, assignment_version, name, uploaded, keep_services=False, progress=None):
+        def report(percent, stage):
+            if progress:
+                progress(percent, stage)
+
+        report(3, "Проверка задания")
         assignment = self.read_assignment(assignment_id)
         if assignment["version"] != assignment_version:
             raise ValueError("Версия задания не совпадает с версией паспорта.")
@@ -684,7 +716,7 @@ class ScenarioStore:
 
         def unchanged():
             if constraints and base.identifier == "city":
-                current = _city_project_inputs(base, assignment["passport"].get("test_profile"))
+                current = _city_project_inputs(base, assignment["passport"].get("test_profile"), assignment["building_evaluation"])
                 return _hash(current) == assignment["baseline_version"]
             current = base.inputs()
             return (_hash(current) == assignment["baseline_version"] and
@@ -705,7 +737,14 @@ class ScenarioStore:
         scenario_version = _hash(computation)
         run_id = _hash({"scenario_version": scenario_version, "name": name})
         target = self.root / "runs" / run_id
-        with self.lock:
+        report(4, "Ожидание расчёта")
+        with self.calculation_slot():
+            def current(percent, stage, criterion=None):
+                self.active_stage = dict(stage=stage, criterion=criterion)
+                if progress:
+                    progress(percent, stage, criterion)
+
+            current(5, "Проверка сохранённого результата")
             if (target / "result.json").is_file():
                 try:
                     saved = _json(target / "result.json")
@@ -717,7 +756,7 @@ class ScenarioStore:
                         and (not modular or _complete(target))
                         and all((target / f"{state}-buildings.parquet").is_file() for state in saved.get("building_states", []))
                         and ("block_model" not in saved or (target / "block-inputs.parquet").is_file())):
-                    return saved
+                    return block_assessment.with_efficiency_layer(saved) if modular else saved
             parts = {}
             for role, raw in uploaded.items():
                 try:
@@ -768,6 +807,7 @@ class ScenarioStore:
                         resolved[key] = row
                     if external:
                         assessment["indicators"] = resolved
+            current(7, "Подготовка зданий и кварталов")
             source_city = base.city()
             city = replace(source_city, blocks=base.blocks())
             selected = _block_selection(city.blocks, assignment["block_ids"])
@@ -814,8 +854,10 @@ class ScenarioStore:
                                          scenario_version if "roads" in parts else None,
                                          **({"pilot_land": pilot_land} if pilot else {}),
                                          **({"block_inputs": block_inputs} if constraints and not modular else {}),
-                                         **({"zones": zoning[1]} if zoning else {}))
+                                         **({"zones": zoning[1]} if zoning else {}),
+                                         local=cache is not None)
 
+            current(9, "Подготовка сервисов и дорожной сети")
             with_land = assignment["method_version"] == SPB_VERSION
             bp = None
             if base.synthetic:
@@ -844,19 +886,37 @@ class ScenarioStore:
             # The preservation test changes the rule, not the original city service inventory.
             reuse_city = base.identifier == "city" and (not assignment["is_synthetic"] or specs.get("test_profile"))
             cached = bp.building_counts if bp else (cached_provision(base.settings) if reuse_city and not constraints else None)
-            evaluation = calculate_scenario(
-                city, selected, contour, specs, models["risk"], models["support"], models["norms"],
-                services, graphs, parts, models["indicators"], pilot_land=pilot_land,
-                cached_totals=cached, service_errors=errors, zoning=zoning,
-                baseline_calculator=bp.project_calculator(assignment["block_ids"], {}, False)
-                if bp and modular else None,
-                project_calculator=bp.project_calculator(
-                    assignment["block_ids"], input_hashes, keep_services, specs.get("building_recovery")
-                ) if bp else None,
-                connectivity_evaluator=partial(scenario_connectivity, base.settings, city.blocks)
-                if with_land and not modular and models["risk"].get("building") else None,
-                is_synthetic=is_synthetic, land_evaluator=land_evaluator if with_land else None,
-            )
+            environment_inputs = None
+            if "environment_source" in assignment:
+                modules = assignment["building_evaluation"]["modules"]
+                current(11, "Проверка экологических данных", next(m["name"] for m in modules if m["id"] == "environment"))
+                dataset = assignment["environment_source"]
+                if base.synthetic:
+                    roads = graphs["car"].edges_gdf.assign(source_noise_db=dataset["source_noise_db"],
+                                                            geometric_mean_freq_hz=dataset["geometric_mean_freq_hz"])
+                    environment_inputs = None, roads
+                else:
+                    parks = services.get(models["risk"]["partial_checks"]["parks"])
+                    environment_inputs = ecology.load(source, dataset, city.buildings, parks)
+            context = None
+            if modular and bp and assignment["building_evaluation"].get("spatial_version") in ENVIRONMENT_METHODS:
+                context = [assignment["baseline_version"], bp.version, base.identifier, is_synthetic, "walk"]
+            with execution(base.settings, context) as (cache, pool, threads):
+                evaluation = calculate_scenario(
+                    city, selected, contour, specs, models["risk"], models["support"], models["norms"],
+                    services, graphs, parts, models["indicators"], pilot_land=pilot_land,
+                    cached_totals=cached, service_errors=errors, zoning=zoning, environment_inputs=environment_inputs,
+                    progress=current, cache=cache, pool=pool, threads=threads,
+                    baseline_calculator=bp.project_calculator(assignment["block_ids"], {}, False, cache=cache)
+                    if bp and modular else None,
+                    project_calculator=bp.project_calculator(
+                        assignment["block_ids"], input_hashes, keep_services, specs.get("building_recovery"), cache=cache
+                    ) if bp else None,
+                    connectivity_evaluator=partial(scenario_connectivity, base.settings, city.blocks)
+                    if with_land and not modular and models["risk"].get("building") else None,
+                    is_synthetic=is_synthetic, land_evaluator=land_evaluator if with_land else None,
+                )
+            current(96, "Подготовка слоёв карты")
             if evaluation.get("project_ids"):
                 contour = _block_selection(city.blocks, evaluation["impact_ids"])
             if modular:
@@ -888,6 +948,7 @@ class ScenarioStore:
                 source_blocks = source_city.blocks[["id", "geometry"]].copy()
                 source_blocks.loc[city.blocks.index, "geometry"] = city.blocks.geometry
                 block_assessment.describe(output, evaluation, models, source_blocks)
+                output = block_assessment.with_efficiency_layer(output)
             else:
                 output.update(criteria=evaluation["criteria"], routing_mode=evaluation["routing_mode"],
                               transport=evaluation["transport"], retained_service_counts=evaluation["external_service_counts"],
@@ -951,6 +1012,7 @@ class ScenarioStore:
                 output["lineage"] = annotate(output, models)
             if not unchanged():
                 raise ValueError("Исходные данные изменились во время расчёта. Сформируйте новый паспорт.")
+            current(98, "Сохранение результата")
             target.mkdir(parents=True, exist_ok=True)
             output["building_states"] = list(evaluation["building_provision"])
             for state, frame in evaluation["building_provision"].items():
@@ -976,6 +1038,9 @@ class ScenarioStore:
             _save(target / "inputs.json", parts)
             if modular:
                 block_assessment.save_tables(target, evaluation, source_blocks)
+            if cache is not None:
+                _save(target / "execution.json", dict(cache=cache.root.name, workers=2 if pool else 1,
+                                                       threads=threads, operations=dict(cache.stats)))
             _save(target / "result.json", output)
             if modular:
                 names = ["blocks.parquet", "assessment.parquet", "block-inputs.parquet", "result.json"]
@@ -1120,7 +1185,7 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
         return item
 
     @app.post("/api/scenarios", status_code=201, tags=["scenarios"])
-    async def create_scenario(request: Request):
+    async def create_scenario(request: Request, progress_id: Annotated[str | None, Query(pattern="^[0-9a-f]{32}$")] = None):
         media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         if media_type != "multipart/form-data":
             raise HTTPException(415, "Файлы сценария передаются через multipart/form-data.")
@@ -1146,16 +1211,42 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
                 raise HTTPException(422, "Нужны ID и версия задания. Название может содержать до 100 символов.")
         if fields.get("keep_services", "false") not in {"true", "false"}:
             raise HTTPException(422, "Некорректное значение keep_services.")
-        return await run_in_threadpool(resolve, store.calculate, fields["assignment_id"], fields["assignment_version"],
-                                       fields.get("name"), uploaded, fields.get("keep_services") == "true")
+        args = (fields["assignment_id"], fields["assignment_version"], fields.get("name"), uploaded,
+                fields.get("keep_services") == "true")
+        if progress_id is None:
+            return await run_in_threadpool(resolve, store.calculate, *args)
+        if progress_id in store.progress:
+            raise HTTPException(409, "Этот расчёт уже выполняется.")
+
+        def report(percent, stage, criterion=None):
+            store.progress[progress_id] = dict(percent=percent, stage=stage, criterion=criterion)
+
+        report(2, "Загрузка проекта")
+        try:
+            return await run_in_threadpool(resolve, store.calculate, *args, report)
+        finally:
+            store.progress.pop(progress_id, None)
+
+    @app.get("/api/scenario-progress/{progress_id}", tags=["scenarios"])
+    async def scenario_progress(progress_id: str):
+        state = store.progress.get(progress_id)
+        active = store.active_stage
+        if state and state["percent"] == 4 and active:
+            return dict(state, current=active)
+        return state
 
     @app.get("/api/scenarios/{identifier}", tags=["scenarios"])
     def result(identifier: str, download: bool = False):
         path = resolve(store.result_file, identifier)
-        if download:
-            if (path.parent / "manifest.json").exists():
-                return StreamingResponse(block_assessment.export(path, _json(path)), media_type="application/json",
+        if (path.parent / "manifest.json").exists():
+            stored = _json(path)
+            enriched = block_assessment.with_efficiency_layer(stored)
+            if download:
+                return StreamingResponse(block_assessment.export(path, enriched), media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="vustbench-{identifier}.json"'})
+            if enriched is not stored:
+                return enriched
+        if download:
             return FileResponse(path, media_type="application/json", filename=f"vustbench-{identifier}.json")
         return FileResponse(path, media_type="application/json")
 
@@ -1185,3 +1276,10 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
     def buildings(identifier: str, metric: str, state: Literal["baseline", "scenario", "delta"] = "scenario",
                   bbox: str | None = None, zoom: Annotated[float, Query(ge=0, le=22)] = 12):
         return resolve(store.building_layer, identifier, metric, state, parse_bbox(bbox), zoom)
+
+    @app.get("/api/scenarios/{identifier}/layers/environment", tags=["scenarios"])
+    def environment_map(identifier: str, metric: Literal["noise", "insolation"],
+                        state: Literal["baseline", "scenario"], lon: Annotated[float, Query(ge=-180, le=180)],
+                        lat: Annotated[float, Query(ge=-85, le=85)]):
+        result = _json(resolve(store.result_file, identifier))
+        return resolve(ecology.map_detail, settings.data_dir, result, metric, state, lon, lat)

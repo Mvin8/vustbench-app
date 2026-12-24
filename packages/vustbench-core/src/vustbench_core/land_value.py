@@ -108,7 +108,23 @@ def prepare_land_features(blocks, buildings, functional_zones, land_use_rules, a
     return frame
 
 
-def predict_land_values(features, model) -> gpd.GeoDataFrame:
+class _ZoneModel:
+    """Urbanomy строит признаки по всему городу до отбора строк для CatBoost."""
+
+    def __init__(self, model, target):
+        self.model = model
+        self.feature_names_ = model.feature_names_
+        self.target = target
+
+    def predict(self, features):
+        mask = features.index.isin(self.target)
+        values = np.full(len(features), np.nan)
+        if mask.any():
+            values[mask] = self.model.predict(features.loc[mask], thread_count=1)
+        return values
+
+
+def predict_land_values(features, model, *, target=None) -> gpd.GeoDataFrame:
     """Предсказать полную стоимость земли в рублях и цену м² на исходном наборе ID."""
     if list(model.feature_names_) != MODEL_FEATURES or list(model.get_cat_feature_indices()) != [
         BASE_FEATURES.index(name) for name in CATEGORIES
@@ -126,6 +142,9 @@ def predict_land_values(features, model) -> gpd.GeoDataFrame:
     # Keep the same geometry-based weights in both states. Urbanomy fills missing
     # numeric values with city means only in lags; suppress the direct estimates.
     context = result.loc[result.site_area.ge(MIN_SITE_AREA_M2)]
+    if target is not None:
+        eligible &= result.index.isin(target)
+        model = _ZoneModel(model, target)
     estimator = LandPriceEstimator(model=model, blocks=context, radius_list=RADII,
                                    orig_features=BASE_FEATURES, categorical_features=CATEGORIES)
     predictions = estimator.predict_prices(predictions_in_log_scale=True, include_unit_price=True)

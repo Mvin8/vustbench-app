@@ -260,7 +260,7 @@ def _geometry_stack(first: gpd.GeoSeries, second: gpd.GeoSeries) -> gpd.GeoSerie
     return gpd.GeoSeries(pd.concat([first, second.to_crs(first.crs)], ignore_index=True), crs=first.crs)
 
 
-def sparse_travel_times(graph, origins, destinations, cutoff):
+def sparse_travel_times(graph, origins, destinations, cutoff, *, progress=None, routes=None):
     """Keep the original axes, including unreachable rows and explicit zero costs."""
     from scipy import sparse
 
@@ -272,10 +272,21 @@ def sparse_travel_times(graph, origins, destinations, cutoff):
     if left.empty or right.empty:
         return sparse.csc_matrix(size, dtype=np.float32)
     batch_size = max(1, ROUTE_BATCH_PAIRS // len(right))
-    batches = iduedu.iter_od_matrix(
-        projected, gdf_origins=left.to_frame("graph_node_id"), gdf_destinations=right.to_frame("graph_node_id"),
-        weight="time_min", distance_format="sparse", cutoff=cutoff, max_workers=1, batch_size=batch_size,
-    )
+
+    def calculate(group, targets=right):
+        return iduedu.iter_od_matrix(
+            projected, gdf_origins=group.to_frame("graph_node_id"), gdf_destinations=targets.to_frame("graph_node_id"),
+            weight="time_min", distance_format="sparse", cutoff=cutoff, max_workers=1, batch_size=batch_size,
+        )
+
+    pending = {}
+    if routes:
+        from .scenario_routes_cache import local_batches
+        cache, signature, baseline = routes
+        key = ["routes", signature, cutoff, ROUTE_BATCH_PAIRS]
+        batches = local_batches(projected, left, right, cutoff, batch_size, calculate, cache, key, pending)
+    else:
+        batches = calculate(left)
     if len(left) <= batch_size:
         matrix = next(batches)
     else:
@@ -287,12 +298,17 @@ def sparse_travel_times(graph, origins, destinations, cutoff):
                 batch.data.astype(np.float32, copy=False).tofile(values)
                 batch.indices.astype(np.int32, copy=False).tofile(columns)
                 offsets.extend((batch.indptr[1:].astype(np.int64) + offsets[-1]).tolist())
+                if progress:
+                    progress((len(offsets) - 1) / len(left))
                 del batch
             values.seek(0)
             columns.seek(0)
             matrix = sparse.csr_matrix((np.fromfile(values, np.float32), np.fromfile(columns, np.int32),
                                         offsets), shape=(len(left), len(right)))
     del batches
+    if pending and baseline:
+        matrix = matrix.tocsr()
+        cache.write(key, **pending, values=matrix.data, columns=matrix.indices, offsets=matrix.indptr)
     if left.index.equals(pd.RangeIndex(size[0])) and right.index.equals(pd.RangeIndex(size[0], sum(size))):
         return matrix.tocsc()
     coo = matrix.tocoo()

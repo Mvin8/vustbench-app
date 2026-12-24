@@ -1,5 +1,16 @@
 import type { FeatureCollection, Geometry } from 'geojson';
 
+export interface EnvironmentDetail {
+  buildings: LayerData;
+  coordinates: [[number,number],[number,number],[number,number],[number,number]];
+  size: number;
+  pixels: string;
+  low: number;
+  date: string;
+  times: string[];
+  frames: string[];
+}
+
 export interface City {
   name: string;
   population: number;
@@ -233,6 +244,7 @@ export interface SupportSummary {
 }
 
 export interface RiskGroup extends RiskComponent {
+  area_weights?: Record<string,number>;
   support_summary?: SupportSummary;
   dimensions?: RiskComponent[];
   damage_estimate?: {method:string; radius_m:number; source:string};
@@ -326,7 +338,14 @@ export interface AssessmentScope {
   loss_any_group?:number;
 }
 
+interface CalculationStage {stage:string; criterion?:string|null}
+export interface ScenarioProgress extends CalculationStage {
+  percent:number;
+  current?:CalculationStage;
+}
+
 export interface ScenarioResult {
+  environment?:{bounds:City['bounds'];zone_ids:string[]};
   capitalization?:{bounds?:City['bounds']};
   scopes?:Record<string,AssessmentScope>;
   block_ids?:string[];
@@ -341,7 +360,7 @@ export interface ScenarioResult {
   block_layers: Record<string, Record<string, Record<ScenarioState, number|null> & {
     estimated?: Partial<Record<ScenarioState, boolean>>;
   }>>;
-  passport: {block_ids:string[]; blocks:LayerData};
+  passport: {block_ids:string[]; blocks:LayerData; environment_source?:{id:string}; building_evaluation?:{spatial_version?:string}};
   service_norms?: Record<string, {threshold_minutes:number; demand_per_1000:number|null; source:string}>;
   service_totals?: Record<'baseline'|'scenario',Record<string, {demand:number; supplied:number}>>;
   management_efficiency?: ManagementEfficiency | null;
@@ -371,7 +390,9 @@ export type ScenarioMap = {
     onClose:()=>void;
   };
   nearbyBuildings?: boolean;
+  environmentDetail?: boolean;
   riskLayer?:boolean;
+  effectLayer?:boolean;
   changeLayer?:boolean;
   axis?:number;
   buildings?: ScenarioResult['building_layers'];
@@ -422,6 +443,10 @@ export const api = {
     request<BlockDetail>(`/scenarios/${encodeURIComponent(id)}/blocks/${encodeURIComponent(block)}`,{signal}),
   scenarioLayer: (id:string, metric:string, state:ScenarioState, params:URLSearchParams, signal:AbortSignal) =>
     request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/blocks?metric=${encodeURIComponent(metric)}&state=${state}&${params}`,{signal}),
+  savedScenario: (id:string, signal:AbortSignal) =>
+    request<ScenarioResult>(`/scenarios/${encodeURIComponent(id)}`, {signal}),
+  environmentDetail: (id:string, metric:string, state:ServiceState, lon:number, lat:number, signal:AbortSignal) =>
+    request<EnvironmentDetail>(`/scenarios/${encodeURIComponent(id)}/layers/environment?metric=${metric}&state=${state}&lon=${lon}&lat=${lat}`, {signal}),
   scenarioBuildings: (id: string, metric: string, state: ScenarioState, params: URLSearchParams, signal: AbortSignal) =>
     request<LayerData>(`/scenarios/${encodeURIComponent(id)}/layers/buildings?metric=${encodeURIComponent(metric)}&state=${state}&${params}`, {signal}),
   scenarioBlocks: (baseline: string, params: URLSearchParams, signal: AbortSignal) =>
@@ -430,7 +455,10 @@ export const api = {
     request<ScenarioAssignment>('/scenario-assignments', {method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({baseline_id: baseline, block_ids: blockIds, generation: true,
         management_version:"project-3", test_profile:testProfile})}),
-  createScenario: (assignment: ScenarioAssignment, name: string, buildings: File, services?: File, keepServices = false) => {
+  scenarioProgress: (id:string,signal:AbortSignal) =>
+    request<ScenarioProgress|null>('/scenario-progress/'+id,{signal,cache:'no-store'}),
+  createScenario: (assignment: ScenarioAssignment, name: string, buildings: File, services?: File, keepServices = false,
+                   progressId?:string) => {
     const body = new FormData();
     body.append('assignment_id', assignment.id);
     body.append('assignment_version', assignment.version);
@@ -438,7 +466,7 @@ export const api = {
     body.append('buildings', buildings);
     if (services) body.append('services', services);
     if (keepServices) body.append('keep_services', 'true');
-    return request<ScenarioResult>('/scenarios', {method: 'POST', body});
+    return request<ScenarioResult>('/scenarios'+(progressId?'?progress_id='+progressId:''), {method: 'POST', body});
   },
 };
 

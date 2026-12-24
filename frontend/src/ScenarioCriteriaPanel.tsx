@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { Breadcrumb, Button, Card, Collapse, Flex, Select, Tabs, Descriptions, Empty, Progress, Space, Table, Tag, theme, Typography } from 'antd';
-import { ArrowLeftOutlined, FundOutlined, EyeOutlined, LeftOutlined, RightOutlined, TeamOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, EnvironmentOutlined, FundOutlined, EyeOutlined, LeftOutlined, RightOutlined, TeamOutlined } from '@ant-design/icons';
 import { projectVersion, scenarioStates } from './api';
 import type { BlockDetail, ProfileNode, ProfilePair, RiskComponent, RiskGroup, ScenarioResult, SupportSummary } from './api';
-import { criterionValue, hasDetails, pilotLabel, scorePoints, supportDelta } from './metric';
+import { criterionValue, effectValue, efficiencyTitle, hasSignedEffects, hasDetails, pilotLabel, scorePoints, supportDelta } from './metric';
 import { criterionFacts, millions, number, percent } from './format';
 import { comparisonPrecision, hasExternalEffect, supportRows, type SupportRow } from './indicatorCatalog';
 import SupportProfile from './SupportProfile';
@@ -119,11 +119,19 @@ const thresholdNames: Record<string,string> = {
 const checks: Record<string,string> = {
   passed: 'Не сработало', triggered: 'Сработало', unknown: 'Нет данных', not_applicable: 'Неприменимо',
 };
-function ScoreBar({value, label, efficiency=false, showValue=true, risk=false}: {
-  value?: number | null; label:string; efficiency?:boolean; showValue?:boolean; risk?:boolean;
+function ScoreBar({value, label, efficiency=false, showValue=true, risk=false, signed=false}: {
+  value?: number | null; label:string; efficiency?:boolean; showValue?:boolean; risk?:boolean; signed?:boolean;
 }) {
   const {token} = theme.useToken();
   if (value==null) return <Typography.Text type="secondary">—</Typography.Text>;
+  if (signed) return <div role="meter" aria-label={label} aria-valuemin={-1} aria-valuemax={1}
+    aria-valuenow={value} aria-valuetext={effectValue(value)}
+    style={{display:'grid',gridTemplateColumns:'1fr 1px 1fr',alignItems:'center'}}>
+    <Progress aria-hidden showInfo={false} percent={Math.max(0,-value)*100} strokeColor={token.colorError}
+      style={{transform:'scaleX(-1)'}}/>
+    <span style={{height:14,background:token.colorTextSecondary}}/>
+    <Progress aria-hidden showInfo={false} percent={Math.max(0,value)*100} strokeColor={token.colorSuccess}/>
+  </div>;
   return <div className="score-scale">
     <Progress aria-label={label} aria-valuetext={criterionValue(value)} percent={value*100} showInfo={false} status="normal"
       strokeColor={efficiency ? token.colorSuccess : risk
@@ -499,15 +507,26 @@ export const axisLabels=['Доход','Траты','Развитие','Защи�
 export type SupportView='all'|'risk'|number;
 const valueText=(n:number|null)=>n==null ? '—' : criterionValue(n);
 
-export function ScenarioScore({result,detail}:{result:ScenarioResult;detail?:BlockDetail}) {
+export function ScenarioScore({result,detail,selected,onSelect}:{
+  result:ScenarioResult; detail?:BlockDetail; selected?:boolean; onSelect?:()=>void;
+}) {
+  const signed=hasSignedEffects(result);
   const score=result.scopes?.assessment ? result.scopes.assessment.row.efficiency : detail?.efficiency;
   return <Flex vertical gap="small">
-    <Card size="small">
+    <Card size="small" hoverable={!!onSelect} onClick={onSelect}
+      role={onSelect?'button':undefined} tabIndex={onSelect?0:undefined}
+      aria-pressed={onSelect?selected:undefined} aria-label={onSelect?'Показать эффективность по кварталам':undefined}
+      onKeyDown={event=>{
+        if(onSelect && (event.key==='Enter'||event.key===' ')) {
+          event.preventDefault();
+          onSelect();
+        }
+      }}>
       <Flex align="center" justify="space-between" gap="middle" className="score-heading">
-        <Typography.Text strong style={{flex:'1 1 235px'}}>Эффективность процесса управления развитием территорий</Typography.Text>
-        <Typography.Title level={3} style={{margin:0}}>{valueText(score ?? null)}</Typography.Title>
+        <Typography.Text strong style={{flex:'1 1 235px'}}>{efficiencyTitle}</Typography.Text>
+        <Typography.Title level={3} style={{margin:0}}>{signed ? effectValue(score ?? null) : valueText(score ?? null)}</Typography.Title>
       </Flex>
-      {score!=null && <ScoreBar value={score} label="Эффективность" efficiency/>}
+      {score!=null && <ScoreBar value={score} label="Эффективность" efficiency signed={signed}/>}
     </Card>
     {detail?.reason && <Typography.Text type="secondary">{detail.reason}</Typography.Text>}
     {result.admission?.admissibility==='inadmissible' && <Tag color="red">{result.admission.admissibility_label}</Tag>}
@@ -526,15 +545,16 @@ const comparisonColumns=(['baseline','scenario','delta'] as const).map((side,i)=
   },
 }));
 
-function RiskCard({item, value, label, icon, children, defaultOpen=false}:{
-  item:RiskGroup; value:number|null; label:string; icon:ReactNode; children:ReactNode; defaultOpen?:boolean;
+function RiskCard({item, value, label, icon, children, signed, defaultOpen=false}:{
+  item:RiskGroup; value:number|null; label:string; icon:ReactNode; children:ReactNode; signed:boolean; defaultOpen?:boolean;
 }) {
+  const displayValue=signed ? effectValue(value) : valueText(value);
   const [expanded,setExpanded]=useState(defaultOpen);
   const toggle=()=>setExpanded(open=>!open);
   return <Card size="small" className="block-risk">
     <Tabs size="small" styles={{header:{marginBottom:0},indicator:{display:'none'}}} onTabClick={toggle}
       tabBarExtraContent={<Space>
-        <Typography.Title level={4} style={{margin:0}} aria-label={label+' '+valueText(value)}>{valueText(value)}</Typography.Title>
+        <Typography.Title level={4} style={{margin:0}} aria-label={label+' '+displayValue}>{displayValue}</Typography.Title>
         <Button type="text" size="small" aria-expanded={expanded}
           aria-label={(expanded?'Свернуть':'Развернуть')+' · '+item.name}
           icon={<RightOutlined rotate={expanded?90:0}/>} onClick={toggle}/>
@@ -544,7 +564,7 @@ function RiskCard({item, value, label, icon, children, defaultOpen=false}:{
         <Typography.Text strong>{item.name}</Typography.Text>
         {item.weight!=null && <Typography.Text type="secondary">Вес {percent(item.weight)}</Typography.Text>}
       </Space>,children:<Flex vertical gap={expanded?'small':0}>
-        {value!=null && <ScoreBar value={value} label={label} risk showValue={false}/>}
+        {value!=null && <ScoreBar value={value} label={label} risk signed={signed} showValue={false}/>}
         <div hidden={!expanded}>{children}</div>
       </Flex>}]}/>
   </Card>;
@@ -556,7 +576,12 @@ function LandComparison({item}:{item:RiskGroup}) {
     {item.reason && <Typography.Text type="secondary">{item.reason}</Typography.Text>}
     <Table<RiskComponent> className="land-comparison" size="small" rowKey="id" pagination={false}
       dataSource={Object.keys(landAreas).flatMap(id=>item.components.filter(row=>row.id===id))} columns={[
-        {title:'млн ₽',render:(_,row)=>landAreas[row.id] ?? row.name},
+        {title:'млн ₽',render:(_,row)=><>
+          {landAreas[row.id] ?? row.name}
+          {item.area_weights?.[row.id]!=null && <div><Typography.Text type="secondary">
+            Вес {percent(item.area_weights[row.id])}
+          </Typography.Text></div>}
+        </>},
         {title:'Было',align:'right',render:(_,row)=>millions(row.baseline)},
         {title:'Стало',align:'right',render:(_,row)=>millions(row.scenario)},
         {title:'Изменение',align:'right',render:(_,row)=>{
@@ -572,8 +597,8 @@ function LandComparison({item}:{item:RiskGroup}) {
 }
 
 interface BlockProps {
-  economicLayer?:string;
-  onEconomicLayer:(id?:string)=>void;
+  activeCriterion?:string;
+  onCriterionLayer:(id?:string)=>void;
   supportView:SupportView;
   onSupportView:(value:SupportView)=>void;
   result:ScenarioResult;
@@ -586,7 +611,13 @@ interface BlockProps {
 }
 
 export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,selectedInput,supportView,onSupportView,
-                               economicLayer,onEconomicLayer}:BlockProps) {
+                               activeCriterion,onCriterionLayer}:BlockProps) {
+  const environment=result.criteria.find(row=>row.id==='environment');
+  const environmentalEffect=result.scopes?.assessment?.row.environment;
+  const selectEnvironment=(id:string)=>{
+    onCriterionLayer(id);
+    onLayer?.();
+  };
   const economic=result.criteria.find(row=>row.id==='investment');
   const economicRisk=result.scopes?.assessment?.row.investment;
   const group=detail.groups.find(row=>row.id===groupId);
@@ -598,13 +629,16 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
   const risk=typeof totalRisk==='number' ? totalRisk : null;
   const groupRisk=group?.risk ?? null;
   const siteLabel=result.passport.block_ids.length===1 ? 'квартал '+result.passport.block_ids[0]!.replace(/^block:/,'') : 'участок';
-  const riskLabel='Риск социального ущерба · '+(assessment ? 'весь сценарий' : siteLabel);
+  const signed=hasSignedEffects(result);
+  const mapLabel=signed?'Эффект на карте':'Риск на карте';
+  const groupLabel=signed?'Эффект для группы':'Риск для группы';
+  const riskLabel=social.name+' · '+(assessment ? 'весь сценарий' : siteLabel);
   const rows=supportRows(detail,groupId,supportView,axisLabels);
   const profiles=[{value:'',label:'Общий профиль'},...detail.groups.map(row=>({value:row.id,label:row.name}))];
   const index=profiles.findIndex(option=>option.value===groupId);
   const previous=profiles[index-1], next=profiles[index+1];
   const toggle=(view:SupportView,element:HTMLElement)=>{
-    const opening=typeof view==='number' && (view!==supportView || !!economicLayer);
+    const opening=typeof view==='number' && (view!==supportView || !!activeCriterion);
     onSupportView(opening ? view : 'all');
     if(opening)requestAnimationFrame(()=>{
       if(element.getBoundingClientRect().top>window.innerHeight-180)
@@ -612,7 +646,7 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
     });
   };
   const show=(view:SupportView)=>{
-    onSupportView(!economicLayer && view===supportView?'all':view);
+    onSupportView(!activeCriterion && view===supportView?'all':view);
     onLayer?.();
   };
   const profile=<Flex vertical gap="middle" className="block-profile">
@@ -626,19 +660,19 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
           <Button aria-label="Следующий профиль" icon={<RightOutlined/>} disabled={!next}
             onClick={()=>next && onGroup(next.value)}/>
         </Space.Compact>
-        {result.scopes && <Button color="primary" variant={!economicLayer && supportView==='risk'?'solid':'filled'}
-          aria-pressed={!economicLayer && supportView==='risk'} icon={<EyeOutlined/>}
-          onClick={()=>show('risk')}>Риск на карте</Button>}
+        {result.scopes && <Button color="primary" variant={!activeCriterion && supportView==='risk'?'solid':'filled'}
+          aria-pressed={!activeCriterion && supportView==='risk'} icon={<EyeOutlined/>}
+          onClick={()=>show('risk')}>{mapLabel}</Button>}
       </Flex>
       {!group && detail.known<detail.groups.length && detail.known>0 &&
         <Typography.Text type="secondary">Сопоставимо {detail.known} из {detail.groups.length} групп</Typography.Text>}
       {group?.reason && <Typography.Text type="secondary">{group.reason}</Typography.Text>}
       {group && <div aria-live="polite">
         <Flex align="center" justify="space-between">
-          <Typography.Text>Риск для группы · {siteLabel}</Typography.Text>
-          <Typography.Text strong>{valueText(groupRisk)}</Typography.Text>
+          <Typography.Text>{groupLabel} · {siteLabel}</Typography.Text>
+          <Typography.Text strong>{signed ? effectValue(groupRisk) : valueText(groupRisk)}</Typography.Text>
         </Flex>
-        {groupRisk!=null && <ScoreBar label="Риск для группы" value={groupRisk} risk showValue={false}/>}
+        {groupRisk!=null && <ScoreBar signed={signed} label={groupLabel} value={groupRisk} risk showValue={false}/>}
       </div>}
     </Flex>
     <Flex vertical gap="small">
@@ -646,7 +680,7 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
         stateLabel={siteLabel}
         before={axes.map(a=>a.baseline)} dimensions={axes.map(a=>({value:a.scenario,precision:3}))}/>}
       <Table<SupportRow> size="small" expandable={{childrenColumnName:'unused'}} rowKey="id" pagination={false} dataSource={rows}
-        rowClassName={row=>!economicLayer && (selectedInput?row.id===selectedInput:row.view===supportView)?'ant-table-row-selected':''}
+        rowClassName={row=>!activeCriterion && (selectedInput?row.id===selectedInput:row.view===supportView)?'ant-table-row-selected':''}
         onRow={row=>row.view==null ? (row.layer_id ? {
           style:{cursor:'pointer'},onClick:()=>onInput(row.id),
         } : {}) : {
@@ -660,7 +694,7 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
                 aria-pressed={selectedInput===row.id}
                 onClick={event=>{event.stopPropagation();onInput(row.id);}}>{row.name}</Button> : <Typography.Text type="secondary">{row.name}</Typography.Text>}
             </div>;
-            const active=!economicLayer && supportView===view;
+            const active=!activeCriterion && supportView===view;
             return <Button type="text" size="small" className="profile-link"
               aria-pressed={active && !selectedInput} aria-expanded={view==='all'?undefined:active}
               icon={view==='all'?undefined:<RightOutlined aria-hidden rotate={active?90:0}/>}
@@ -673,18 +707,18 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
     </Flex>
   </Flex>;
   return <Flex vertical gap="small">
-    {economic && <RiskCard item={economic} value={typeof economicRisk==='number'?economicRisk:null}
+    {economic && <RiskCard signed={signed} item={economic} value={typeof economicRisk==='number'?economicRisk:null}
       label={economic.name} icon={<FundOutlined aria-hidden style={{fontSize:18}}/>}>
       <Flex vertical gap="small">
         <Flex align="center" justify="space-between" gap="small" wrap>
           <Typography.Text strong>Капитализация земли</Typography.Text>
           <Space wrap>
             {['land_change_pct','investment'].map(id=>{
-              const active=economicLayer===id;
+              const active=activeCriterion===id;
               return <Button key={id} color="primary" variant={active?'solid':'filled'} aria-pressed={active}
                 disabled={!economic.components.some(row=>row.coverage?.comparable)}
-                icon={<EyeOutlined/>} onClick={()=>{onEconomicLayer(active?undefined:id);onLayer?.();}}>
-                {id==='investment'?'Риск на карте':'Изменение на карте'}
+                icon={<EyeOutlined/>} onClick={()=>{onCriterionLayer(active?undefined:id);onLayer?.();}}>
+                {id==='investment'?mapLabel:'Изменение на карте'}
               </Button>;
             })}
           </Space>
@@ -692,7 +726,35 @@ export function BlockCriteria({result,detail,groupId,onGroup,onLayer,onInput,sel
         <LandComparison item={economic}/>
       </Flex>
     </RiskCard>}
-    <RiskCard item={social} value={risk} label={riskLabel} defaultOpen
+    {environment && <RiskCard signed={signed} item={environment} label={environment.name}
+      value={typeof environmentalEffect==='number'?environmentalEffect:null}
+      icon={<EnvironmentOutlined aria-hidden style={{fontSize:18}}/>}>
+      <Flex vertical gap="small" className="block-profile">
+        <Flex justify="end">
+          <Button color="primary" variant={activeCriterion===environment.id?'solid':'filled'}
+            aria-pressed={activeCriterion===environment.id} icon={<EyeOutlined/>}
+            onClick={()=>selectEnvironment(environment.id)}>{mapLabel}</Button>
+        </Flex>
+        <Table<RiskComponent> size="small" pagination={false} rowKey="id" dataSource={environment.components}
+          expandable={{childrenColumnName:'components',indentSize:12}}
+          rowClassName={row=>activeCriterion===row.id?'ant-table-row-selected':''}
+          onRow={row=>({style:{cursor:'pointer'},onClick:()=>selectEnvironment(row.layer_id ?? row.id)})}
+          columns={[
+            {title:'Показатель',render:(_,row)=>row.layer_id && row.layer_id!==row.id
+              ? <Typography.Text>{row.name} · {percent(row.weight)}</Typography.Text>
+              : <Button type="link" size="small" className="profile-link"
+              aria-pressed={activeCriterion===row.id}
+              onClick={event=>{event.stopPropagation();selectEnvironment(row.id);}}>
+              {row.name}, {row.unit}
+            </Button>},
+            {title:'Было',align:'right',render:(_,row)=>number(row.baseline,3)},
+            {title:'Стало',align:'right',render:(_,row)=>number(row.scenario,3)},
+            {title:'Эффект',align:'right',render:(_,row)=><Typography.Text
+              type={!row.value?undefined:row.value>0?'success':'danger'}>{effectValue(row.value ?? null)}</Typography.Text>},
+          ]}/>
+      </Flex>
+    </RiskCard>}
+    <RiskCard signed={signed} item={social} value={risk} label={riskLabel} defaultOpen
       icon={<TeamOutlined aria-hidden style={{fontSize:18}}/>}>{profile}</RiskCard>
   </Flex>;
 }

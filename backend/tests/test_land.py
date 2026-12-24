@@ -92,13 +92,16 @@ def _run_spb_example(client, task, path):
     assert response.status_code == 201, response.text
     result = response.json()
     if task["management_version"] == "project-3":
-        assert [row["id"] for row in result["criteria"]] == ["social_damage", "investment"]
+        assert [row["id"] for row in result["criteria"]] == ["social_damage", "investment", "environment"]
         overall = result["scopes"]["assessment"]["row"]
         total, project, neighbors = result["criteria"][1]["components"]
         assert total["baseline"] == pytest.approx(project["baseline"] + neighbors["baseline"])
         assert total["scenario"] == pytest.approx(project["scenario"] + neighbors["scenario"])
-        assert overall["investment"] == pytest.approx(max(0, -total["change_pct"] / 100))
-        assert overall["efficiency"] == pytest.approx(1 - (overall["social_damage"] + overall["investment"]) / 2)
+        weights = result["criteria"][1].get("area_weights")
+        expected = (weights["project"] * project["value"] + weights["neighbors"] * neighbors["value"]
+                    if weights else max(-1, min(1, total["change_pct"] / 100)))
+        assert overall["investment"] == pytest.approx(expected)
+        assert overall["efficiency"] == pytest.approx((overall["social_damage"] + overall["investment"] + overall["environment"]) / 3)
         assert len(result["block_ids"]) == result["city"]["blocks_count"]
         for key in task["block_ids"]:
             detail = client.get(f"/api/scenarios/{result['id']}/blocks/{key}").json()
@@ -107,17 +110,32 @@ def _run_spb_example(client, task, path):
             assert detail["known"] == len(risks)
             if risks:
                 assert detail["risk"] == pytest.approx(sum(risks) / len(risks))
-                assert detail["efficiency"] == pytest.approx(1 - (detail["risk"] + detail["investment"]) / 2)
+                assert detail["efficiency"] == pytest.approx((detail["risk"] + detail["investment"] + detail["environment"]) / 3)
     elif "spb_pilot" in task["passport"]:
         _assert_pilot_damage(result)
     return result
 
 
-@pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")
-def test_block_5479_buildings_fit_residential_zone(tmp_path):
-    path = CONFIG.parent / "frontend/public/block-5479.geojson"
-    project = json.loads(path.read_bytes())
+EXAMPLE_5479 = CONFIG.parent / "frontend/public/block-5479-10000.geojson"
+
+
+def test_block_5479_only_example():
+    assert list(EXAMPLE_5479.parent.glob("block-5479*.geojson")) == [EXAMPLE_5479]
+    project = json.loads(EXAMPLE_5479.read_bytes())
     assert project["is_synthetic"] and project["block_ids"] == ["block:5479"]
+    feature, = project["features"]
+    props = feature["properties"]
+    assert props["is_living"] and props["population"] == 10000 and props["services"] == []
+    assert props["number_of_floors"] == 50 and props["non_living_area"] == 0
+    assert props["living_area"] == props["build_floor_area"] == props["footprint_area"] * props["number_of_floors"]
+    assert shape(feature["geometry"]).is_valid
+
+
+@pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")
+def test_block_5479_building_fits_block(tmp_path):
+    from vustbench_core.generation import check_buildings
+
+    project = json.loads(EXAMPLE_5479.read_bytes())
     with TestClient(create_app(Settings.from_env())) as client:
         client.app.state.scenarios.root = tmp_path / "scenarios"
         response = client.post("/api/scenario-assignments", json={
@@ -125,33 +143,10 @@ def test_block_5479_buildings_fit_residential_zone(tmp_path):
         })
         response.raise_for_status()
         task = response.json()
-        zones = task["generation"]["zones"]["features"]
-        _run_spb_example(client, task, path)
-    residential = union_all([
-        shape(zone["geometry"]) for zone in zones
-        if zone["properties"]["functional_zone"] == "Т3ЖД3" and zone["properties"]["land_use"] == "residential"
-    ])
-    from vustbench_core.generation import building_services, check_placement
-
-    check_placement(building_services(project), task["generation"])
-    catalog = {row["name"]: row for row in json.loads((Settings.from_env().data_dir / "bn_service_types.json").read_text())}
-    buildings = []
-    for feature in project["features"]:
-        footprint = shape(feature["geometry"])
-        assert footprint.is_valid and footprint.area > 0 and residential.covers(footprint)
-        assert all(footprint.disjoint(other) for other in buildings)
-        props = feature["properties"]
-        assert props["non_living_area"] + props["living_area"] == props["build_floor_area"] == pytest.approx(
-            props["footprint_area"] * props["number_of_floors"])
-        service, = props["services"]
-        assert service["area"] <= props["non_living_area"]
-        norm = catalog[service["service_type"]]
-        assert "residential" in norm["land_use"]
-        assert any(unit["capacity"] == service["capacity"] and unit["build_floor_area"] == service["area"]
-                   for unit in norm["units"])
-        buildings.append(footprint)
-    assert len(buildings) == 5
-    assert max(f["properties"]["number_of_floors"] for f in project["features"]) == 6
+        blocks = gpd.GeoDataFrame.from_features(task["blocks"], crs=4326)
+        check_buildings(project, blocks)
+        assert blocks.geometry.iloc[0].covers(shape(project["features"][0]["geometry"]))
+        _run_spb_example(client, task, EXAMPLE_5479)
 
 
 @pytest.mark.skipif(os.getenv("VUSTBENCH_TEST_CITY") != "1", reason="Requires local prepared SPb data")

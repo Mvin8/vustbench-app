@@ -174,3 +174,18 @@ def test_disconnected_block_is_still_a_neighbor_but_gets_no_price():
     assert pd.isna(result.loc["a", "land_value"])
     assert result.loc["a", "reason"]
     assert result.loc["b", "land_value_per_sqm"] == pytest.approx(1234)
+
+
+def test_zone_only_prediction_preserves_lags():
+    pytest.importorskip("urbanomy")
+    features = prepare_land_features(*inputs())
+
+    class Zone(Model):
+        def predict(self, frame, thread_count):
+            assert list(frame.index) == ["b"] and thread_count == 1
+            assert frame.loc["b", "lag500_population"] == 21
+            return np.log1p(frame.site_area * 1234)
+
+    control = predict_land_values(features, Model())
+    actual = predict_land_values(features, Zone(), target=["b"])
+    assert actual.loc["b", "land_value"] == control.loc["b", "land_value"]

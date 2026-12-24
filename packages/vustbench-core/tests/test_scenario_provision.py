@@ -261,3 +261,35 @@ def test_fractional_library_units(territory):
         homes, {"library": services.assign(capacity=[1, 1])}, norms, graph, None, ["a", "b"])
     assert totals["library"] == pytest.approx(dict(demand=1.118, supplied=1.118))
     assert ratios["library"].tolist() == [1, 1]
+
+
+def test_park_trace_counts_external_homes_once(territory, monkeypatch):
+    from vustbench_core import scenario_provision as provision
+    from vustbench_core.environment import park_effects
+
+    graph, homes, sites = territory
+    parks = sites.iloc[:1].assign(capacity=200)
+    norm = dict(demand=1000, accessibility=6, demand_scale=10)
+
+    def trace(layer, population):
+        result = {}
+        counts, reason = provision.provision_totals(homes.assign(population=population), layer, norm,
+                                                   graph, park_trace=result)
+        assert not reason and counts is not None
+        return result
+
+    old = trace(parks, [10, 70])
+    new = trace(parks, [70, 70])
+    assert old["used"].iloc[0] == 80
+    assert old["reachable"] == {"a": {1}, "b": {1}}
+    both = park_effects([old, new], ["a", "b"])
+    assert park_effects([old, new], ["a"]) == both
+    assert both == pytest.approx({"baseline.environment:recreation": 40,
+                                 "scenario.environment:recreation": 70, "environment:recreation": -.3})
+    empty = trace(parks.iloc[:0], [10, 70])
+    assert park_effects([empty, empty], ["a"])["environment:recreation"] == 0
+    monkeypatch.setattr(provision, "DENSE_LIMIT", 0)
+    sparse = trace(parks, [10, 70])
+    assert old["assignments"] == sparse["assignments"]
+    assert old["reachable"] == sparse["reachable"]
+    assert park_effects([sparse, new], ["a", "b"]) == both
